@@ -15,7 +15,10 @@ def test_example_custom_rules_true_positives_and_negatives(tmp_path: Path) -> No
     rules_dir = Path(__file__).parent.parent / "examples" / "custom_rules"
     registry = build_default_registry()
     for meta, evaluator in load_custom_rules_from_dir(rules_dir):
-        registry.register_rule(meta, evaluator)
+        if meta.is_chain_rule:
+            registry.register_chain_rule(meta, evaluator)  # type: ignore[arg-type]
+        else:
+            registry.register_rule(meta, evaluator)  # type: ignore[arg-type]
 
     vuln_tf = tmp_path / "vuln.tf"
     vuln_tf.write_text(

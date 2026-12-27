@@ -31,6 +31,7 @@ htmlcov/
 *-report.html
 infera-report.html
 report.html
+ai-bom.json
 .env
 .env.*
 

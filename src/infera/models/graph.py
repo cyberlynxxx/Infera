@@ -58,6 +58,30 @@ class EdgeType(StrEnum):
     CONNECTS_TO = "connects_to"
     USES_SERVICE_ACCOUNT = "uses_service_account"
     MOUNTS_VOLUME = "mounts_volume"
+    ESCALATES_TO = "escalates_to"
+    DEPLOYS_IMAGE = "deploys_image"
+    PACKAGES_CODE = "packages_code"
+
+
+class KillChainPhase(BaseModel):
+    """Single phase in a deterministic MITRE ATLAS kill-chain narrative."""
+
+    phase: str
+    technique: str
+    resource: str
+    location: str
+    detail: str
+
+
+class KillChainNarrative(BaseModel):
+    """Structured red-team kill-chain narrative with blue-team verification notes."""
+
+    chain_rule_id: str
+    title: str
+    severity: Severity
+    resource_address: str
+    phases: list[KillChainPhase] = Field(default_factory=list)
+    blue_team_checks: list[str] = Field(default_factory=list)
 
 
 class ResourceEdge(BaseModel):

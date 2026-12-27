@@ -59,17 +59,23 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         ):
             return NodeRole.ENTRY_POINT
 
-    # Pivots: IAM roles, service accounts, MCP servers, AI gateways, Bedrock agents, workloads.
+    # Pivots: IAM roles, service accounts, MCP servers, AI gateways, Bedrock agents, workloads, code/images.
     if rtype in {
         "aws_iam_role",
         "google_service_account",
         "k8s_serviceaccount",
+        "k8s_role",
+        "k8s_clusterrole",
         "agentic_mcp_server",
         "agentic_gateway",
         "aws_bedrockagent_agent",
         "k8s_deployment",
         "k8s_statefulset",
         "k8s_pod",
+        "python_ai_app",
+        "python_agent_tool",
+        "python_model_loader",
+        "dockerfile_image",
     }:
         return NodeRole.PIVOT
 

@@ -8,10 +8,12 @@ from infera.parsers.agentic import AgenticConfigParser
 from infera.parsers.base import BaseParser
 from infera.parsers.cloudformation import CloudFormationParser
 from infera.parsers.docker_compose import DockerComposeParser
+from infera.parsers.dockerfile import DockerfileParser
 from infera.parsers.github_actions import GitHubActionsParser
 from infera.parsers.helm import HelmParser
 from infera.parsers.iam_policy import IAMPolicyParser
 from infera.parsers.kubernetes import KubernetesParser
+from infera.parsers.python_ast import PythonASTParser
 from infera.parsers.terraform import TerraformParser
 from infera.parsers.tfstate import TFStateParser
 
@@ -28,9 +30,11 @@ def default_parsers(
         CloudFormationParser(),
         KubernetesParser(),
         DockerComposeParser(),
+        DockerfileParser(),
         GitHubActionsParser(),
         AgenticConfigParser(),
         IAMPolicyParser(),
+        PythonASTParser(),
     ]
 
 
@@ -39,10 +43,12 @@ __all__ = [
     "BaseParser",
     "CloudFormationParser",
     "DockerComposeParser",
+    "DockerfileParser",
     "GitHubActionsParser",
     "HelmParser",
     "IAMPolicyParser",
     "KubernetesParser",
+    "PythonASTParser",
     "TFStateParser",
     "TerraformParser",
     "default_parsers",

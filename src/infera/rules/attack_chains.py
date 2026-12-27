@@ -34,11 +34,14 @@ from infera.rules.cicd_ai import (
     has_broad_github_oidc_trust,
     is_untrusted_pr_target_oidc_workflow,
 )
+from infera.rules.dockerfile_ai import _eval_dck_001, _eval_dck_002
+from infera.rules.finops_gpu import _eval_fin_001, _eval_fin_002
 from infera.rules.iac_state_cfn import _eval_stf_001, _eval_stf_002
 from infera.rules.mlops import (
     has_unpinned_model_or_image,
     has_unsafe_deserialization,
 )
+from infera.rules.python_ai import _eval_app_001, _eval_app_002, _eval_app_003, _eval_app_004
 from infera.rules.registry import RuleRegistry
 
 INF_CHN_001 = RuleMetadata(
@@ -935,8 +938,390 @@ def _eval_chn_010(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+INF_CHN_011 = RuleMetadata(
+    rule_id="INF-CHN-011",
+    title="Attack Chain: Code-to-Cloud Prompt-to-Shell-to-Cloud",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["python_ai_app", "python_agent_tool", "dockerfile_image"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0012"]),
+    description=(
+        "A Python AI agent exposes unrestricted OS/code execution tools or executes LLM output, "
+        "is packaged in a root Dockerfile, and deploys to a container/cloud workload with "
+        "over-privileged IAM or cloud AI permissions."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Remove raw shell/REPL tools and direct eval/exec of model outputs.",
+            "Set a non-root `USER` in the Dockerfile and apply least-privilege IAM/RBAC.",
+        ],
+        patch_snippet="USER 10001\n# Replace ShellTool with strict allowlisted tool functions",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_012 = RuleMetadata(
+    rule_id="INF-CHN-012",
+    title="Attack Chain: Hidden IAM / RBAC Escalation -> AI Crown Jewels",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["aws_iam_role", "google_service_account", "k8s_serviceaccount"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0044"]),
+    description=(
+        "An exposed or entry workload links to a non-admin IAM Role or Kubernetes ServiceAccount "
+        "holding a privilege escalation path (`iam:PassRole`, self-escalation, `sts:AssumeRole`, "
+        "GCP token creator, or K8s RBAC escalation) reaching AI/Model/RAG crown jewels."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Remove escalation primitives or enforce IAM permissions boundaries / least-privilege RBAC.",
+            "Isolate entry-point workloads behind private networking and authentication.",
+        ],
+        patch_snippet="permissions_boundary = aws_iam_policy.ml_boundary.arn",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_013 = RuleMetadata(
+    rule_id="INF-CHN-013",
+    title="Attack Chain: Poisoned AI Model Supply Chain",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["dockerfile_image", "python_model_loader", "k8s_deployment", "docker_compose_service"],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0010"]),
+    description=(
+        "An unpinned ML base image or model revision is combined with unsafe deserialization "
+        "or `trust_remote_code=True` and deployed to a reachable inference service."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Pin base images by digest and HuggingFace models by 40-char commit SHA.",
+            "Use `safetensors` or `torch.load(..., weights_only=True)` and disable `trust_remote_code`.",
+        ],
+        patch_snippet='weights = torch.load("weights.pt", weights_only=True)',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_014 = RuleMetadata(
+    rule_id="INF-CHN-014",
+    title="Attack Chain: Cross-Repo Shadow AI & Credential Pivot",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["python_ai_app", "dockerfile_image", "agentic_mcp_server"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "An application, Dockerfile, or MCP config in one repository embeds hardcoded secrets "
+        "or unencrypted endpoints and links across repository boundaries to cloud AI or vector "
+        "database infrastructure in another repository."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Rotate leaked credentials and move all cross-repo secrets to a central secret manager.",
+            "Enforce TLS and authenticated private endpoints between application and infra repos.",
+        ],
+        patch_snippet='client = OpenAI(api_key=os.environ["OPENAI_API_KEY"], base_url="https://llm.internal/v1")',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_015 = RuleMetadata(
+    rule_id="INF-CHN-015",
+    title="Attack Chain: Public Unthrottled LLM -> Unbounded GPU Exhaustion",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["k8s_deployment", "k8s_ingress", "agentic_gateway", "docker_compose_service"],
+    compliance=ComplianceMapping(owasp_llm=["LLM10"], mitre_atlas=["AML.T0029"]),
+    description=(
+        "A publicly reachable LLM endpoint or gateway without rate/budget limits is backed by "
+        "an unbounded GPU workload or autoscaler, enabling unauthenticated Denial-of-Wallet attacks."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Enforce authentication and rate/budget limits (`rpm_limit`, `tpm_limit`, `max_budget`) on the gateway.",
+            "Set `maxReplicas` and explicit `resources.limits` (`memory`, `nvidia.com/gpu`) on GPU workloads.",
+        ],
+        patch_snippet="maxReplicas: 8\n# Add rpm_limit / tpm_limit / max_budget on gateway",
+    ),
+    is_chain_rule=True,
+)
+
+
+def _eval_chn_011(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    apps = graph.get_by_type("python_ai_app")
+    for app in apps:
+        # Check for dangerous tool or LLM output execution in app or linked tool nodes
+        tool_hit: ResourceNode | None = None
+        for edge in graph.outgoing(app.id):
+            tgt = graph.nodes.get(edge.target_id)
+            if tgt is not None and tgt.resource_type == "python_agent_tool" and _eval_app_003(tgt, graph):
+                tool_hit = tgt
+                break
+        exec_hits = _eval_app_004(app, graph)
+        if tool_hit is None and not exec_hits:
+            continue
+
+        # Follow code -> dockerfile -> workload -> IAM/cloud
+        for d_edge in graph.outgoing(app.id, {EdgeType.PACKAGES_CODE}):
+            df = graph.nodes.get(d_edge.target_id)
+            if df is None or df.resource_type != "dockerfile_image":
+                continue
+            if not _eval_dck_001(df, graph):
+                continue
+            for w_edge in graph.outgoing(df.id, {EdgeType.DEPLOYS_IMAGE}):
+                wl = graph.nodes.get(w_edge.target_id)
+                if wl is None:
+                    continue
+                chain_nodes = [app.address]
+                chain_edges: list[str] = []
+                if tool_hit is not None:
+                    chain_nodes.append(tool_hit.address)
+                    chain_edges.append(f"{app.address} --tool--> {tool_hit.address}")
+                chain_nodes.extend([df.address, wl.address])
+                chain_edges.append(f"{app.address} --packaged_in--> {df.address} (USER root)")
+                chain_edges.append(f"{df.address} --deploys_image--> {wl.address}")
+                findings.append(
+                    Finding(
+                        rule_id=INF_CHN_011.rule_id,
+                        title=INF_CHN_011.title,
+                        severity=INF_CHN_011.severity,
+                        provider=CloudProvider.MULTI,
+                        resource_id=app.id,
+                        resource_address=app.address,
+                        resource_type=app.resource_type,
+                        location=app.location,
+                        compliance=INF_CHN_011.compliance,
+                        description=INF_CHN_011.description,
+                        evidence=(
+                            f"{app.address} ({tool_hit.name if tool_hit else 'llm_exec'}) -> "
+                            f"{df.address} (root) -> {wl.address}"
+                        ),
+                        remediation=INF_CHN_011.remediation,
+                        chain_nodes=chain_nodes,
+                        chain_edges=chain_edges,
+                    )
+                )
+    return findings
+
+
+def _eval_chn_012(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    esc_edges = [e for e in graph.edges if e.edge_type is EdgeType.ESCALATES_TO]
+    seen: set[tuple[str, str]] = set()
+    for esc in esc_edges:
+        src = graph.nodes.get(esc.source_id)
+        tgt = graph.nodes.get(esc.target_id)
+        if src is None or tgt is None:
+            continue
+        key = (src.id, tgt.id)
+        if key in seen:
+            continue
+        # Look for an incoming workload/entry linking into `src`
+        incoming = [
+            graph.nodes[e.source_id]
+            for e in graph.incoming(src.id)
+            if e.source_id in graph.nodes
+            and e.edge_type in {EdgeType.ASSUMES_ROLE, EdgeType.USES_SERVICE_ACCOUNT, EdgeType.REFERENCES}
+        ]
+        if not incoming:
+            continue
+        entry = incoming[0]
+        seen.add(key)
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_012.rule_id,
+                title=INF_CHN_012.title,
+                severity=INF_CHN_012.severity,
+                provider=src.provider,
+                resource_id=entry.id,
+                resource_address=entry.address,
+                resource_type=entry.resource_type,
+                location=entry.location,
+                compliance=INF_CHN_012.compliance,
+                description=INF_CHN_012.description,
+                evidence=f"{entry.address} -> {src.address} --[{esc.label}]--> {tgt.address}",
+                remediation=INF_CHN_012.remediation,
+                chain_nodes=[entry.address, src.address, tgt.address],
+                chain_edges=[
+                    f"{entry.address} --uses--> {src.address}",
+                    f"{src.address} --escalates_to ({esc.label})--> {tgt.address}",
+                ],
+            )
+        )
+    return findings
+
+
+def _eval_chn_013(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    # Path A: python_ai_app (with unsafe loader) -> dockerfile (unpinned) -> workload
+    for app in graph.get_by_type("python_ai_app"):
+        unsafe_loader: ResourceNode | None = None
+        for edge in graph.outgoing(app.id):
+            tgt = graph.nodes.get(edge.target_id)
+            if tgt is not None and tgt.resource_type == "python_model_loader" and (
+                _eval_app_001(tgt, graph) or _eval_app_002(tgt, graph)
+            ):
+                unsafe_loader = tgt
+                break
+        if unsafe_loader is None:
+            continue
+        for d_edge in graph.outgoing(app.id, {EdgeType.PACKAGES_CODE}):
+            df = graph.nodes.get(d_edge.target_id)
+            if df is None or not _eval_dck_002(df, graph):
+                continue
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_013.rule_id,
+                    title=INF_CHN_013.title,
+                    severity=INF_CHN_013.severity,
+                    provider=CloudProvider.MULTI,
+                    resource_id=app.id,
+                    resource_address=app.address,
+                    resource_type=app.resource_type,
+                    location=unsafe_loader.location,
+                    compliance=INF_CHN_013.compliance,
+                    description=INF_CHN_013.description,
+                    evidence=f"Unsafe loader {unsafe_loader.name} packaged in unpinned {df.address} ({df.attributes.get('base_image')})",
+                    remediation=INF_CHN_013.remediation,
+                    chain_nodes=[unsafe_loader.address, app.address, df.address],
+                    chain_edges=[
+                        f"{app.address} --loads_model--> {unsafe_loader.address}",
+                        f"{app.address} --packaged_in--> {df.address} (unpinned image)",
+                    ],
+                )
+            )
+    # Path B: K8s/Docker workload directly having unpinned image/model + unsafe deser
+    for node in graph.get_by_type("k8s_deployment", "docker_compose_service"):
+        unpinned, up_ev = has_unpinned_model_or_image(node)
+        unsafe, us_ev = has_unsafe_deserialization(node)
+        if unpinned and unsafe:
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_013.rule_id,
+                    title=INF_CHN_013.title,
+                    severity=INF_CHN_013.severity,
+                    provider=node.provider,
+                    resource_id=node.id,
+                    resource_address=node.address,
+                    resource_type=node.resource_type,
+                    location=node.location,
+                    compliance=INF_CHN_013.compliance,
+                    description=INF_CHN_013.description,
+                    evidence=f"{node.address}: {up_ev}; {us_ev}",
+                    remediation=INF_CHN_013.remediation,
+                    chain_nodes=[node.address],
+                    chain_edges=[f"{node.address} --supply_chain--> unpinned+unsafe_deser"],
+                )
+            )
+    return findings
+
+
+def _eval_chn_014(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    for edge in graph.edges:
+        src = graph.nodes.get(edge.source_id)
+        tgt = graph.nodes.get(edge.target_id)
+        if src is None or tgt is None:
+            continue
+        if not src.repo_root or not tgt.repo_root or src.repo_root == tgt.repo_root:
+            continue
+        pair = (src.id, tgt.id)
+        if pair in seen:
+            continue
+        src_risky = bool(
+            (src.resource_type == "python_ai_app" and (src.attributes.get("hardcoded_secrets") or src.attributes.get("plaintext_urls") or src.attributes.get("tls_bypasses")))
+            or (src.resource_type == "agentic_mcp_server" and (_eval_agt_001(src, graph) or _eval_agt_003(src, graph)))
+            or find_hardcoded_secrets(src)
+        )
+        tgt_cloud_or_vdb = bool(
+            is_vector_db(tgt)
+            or tgt.resource_type.startswith(("aws_", "google_", "azurerm_", "k8s_"))
+        )
+        if src_risky and tgt_cloud_or_vdb:
+            seen.add(pair)
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_014.rule_id,
+                    title=INF_CHN_014.title,
+                    severity=INF_CHN_014.severity,
+                    provider=CloudProvider.MULTI,
+                    resource_id=src.id,
+                    resource_address=src.address,
+                    resource_type=src.resource_type,
+                    location=src.location,
+                    compliance=INF_CHN_014.compliance,
+                    description=INF_CHN_014.description,
+                    evidence=f"Cross-repo link ({src.repo_root} -> {tgt.repo_root}): {src.address} --[{edge.label}]--> {tgt.address}",
+                    remediation=INF_CHN_014.remediation,
+                    chain_nodes=[src.address, tgt.address],
+                    chain_edges=[
+                        f"[{src.repo_root}] {src.address} --{edge.label}--> [{tgt.repo_root}] {tgt.address}",
+                    ],
+                )
+            )
+    return findings
+
+
+def _eval_chn_015(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    unbounded_hpas = [
+        h for h in graph.get_by_type("k8s_horizontalpodautoscaler", "aws_appautoscaling_target", "aws_eks_node_group")
+        if _eval_fin_001(h, graph)
+    ]
+    for node in graph.nodes.values():
+        if not (is_llm_runtime(node) or node.resource_type == "agentic_gateway"):
+            continue
+        exposed, exp_ev = is_publicly_exposed_workload(node, graph)
+        if node.resource_type == "agentic_gateway":
+            exposed = bool(_eval_agt_004(node, graph))
+            exp_ev = "exposed AI gateway without auth"
+        if not exposed:
+            continue
+        if not _eval_fin_002(node, graph):
+            continue
+        # Match an unbounded HPA/node group in same scope or same name prefix
+        scope = str(node.metadata.get("scope", "."))
+        matched_hpa = next(
+            (h for h in unbounded_hpas if str(h.metadata.get("scope", ".")) == scope),
+            None,
+        )
+        # Also detect missing GPU/memory resource limits on K8s deployment directly
+        missing_limits = False
+        if node.resource_type == "k8s_deployment":
+            for c in node.metadata.get("containers", []):
+                if isinstance(c, dict):
+                    lims = c.get("resources", {}).get("limits", {}) if isinstance(c.get("resources"), dict) else {}
+                    if not isinstance(lims, dict) or not lims.get("memory"):
+                        missing_limits = True
+                        break
+        if matched_hpa is not None or missing_limits:
+            target_desc = matched_hpa.address if matched_hpa is not None else f"{node.address} (missing resource limits)"
+            chain_nodes = [node.address, matched_hpa.address] if matched_hpa is not None else [node.address]
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_015.rule_id,
+                    title=INF_CHN_015.title,
+                    severity=INF_CHN_015.severity,
+                    provider=node.provider,
+                    resource_id=node.id,
+                    resource_address=node.address,
+                    resource_type=node.resource_type,
+                    location=node.location,
+                    compliance=INF_CHN_015.compliance,
+                    description=INF_CHN_015.description,
+                    evidence=f"Public unthrottled {node.address} ({exp_ev}) backed by unbounded {target_desc}",
+                    remediation=INF_CHN_015.remediation,
+                    chain_nodes=chain_nodes,
+                    chain_edges=[f"{node.address} --unthrottled_gpu--> {target_desc}"],
+                )
+            )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-010)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-015)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
@@ -947,3 +1332,8 @@ def register_attack_chain_rules(registry: RuleRegistry) -> None:
     registry.register_chain_rule(INF_CHN_008, _eval_chn_008)
     registry.register_chain_rule(INF_CHN_009, _eval_chn_009)
     registry.register_chain_rule(INF_CHN_010, _eval_chn_010)
+    registry.register_chain_rule(INF_CHN_011, _eval_chn_011)
+    registry.register_chain_rule(INF_CHN_012, _eval_chn_012)
+    registry.register_chain_rule(INF_CHN_013, _eval_chn_013)
+    registry.register_chain_rule(INF_CHN_014, _eval_chn_014)
+    registry.register_chain_rule(INF_CHN_015, _eval_chn_015)

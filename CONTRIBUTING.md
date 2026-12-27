@@ -24,6 +24,10 @@ pip install -e ".[dev]"
    - `cicd_ai.py` (`INF-CICD-*`)
    - `agentic_ai.py` (`INF-AGT-*`)
    - `iac_state_cfn.py` (`INF-STF-*`)
+   - `dockerfile_ai.py` (`INF-DCK-*`)
+   - `python_ai.py` (`INF-APP-*`)
+   - `iam_escalation.py` (`INF-IAM-*`)
+   - `finops_gpu.py` (`INF-FIN-*`)
    - `attack_chains.py` (`INF-CHN-*`)
 2. **Define metadata and logic:**
    - Unique `rule_id`, `title`, `severity`, `provider`, `target_types`, `compliance` (`owasp_llm` and `mitre_atlas`), `description`, and `remediation` (`steps` and `patch_snippet`).

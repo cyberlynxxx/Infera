@@ -26,6 +26,7 @@ def render_terminal_report(
     *,
     max_patches: int = 5,
     show_chokepoints: bool = True,
+    show_narratives: bool = False,
 ) -> str:
     """Render a clean, Windows-safe Rich terminal report and return its text."""
     capture_console = console or Console(record=True, width=120, legacy_windows=True)
@@ -134,6 +135,20 @@ def render_terminal_report(
             for edge_desc in chain.chain_edges:
                 branch.add(edge_desc)
         capture_console.print(tree)
+
+    if show_narratives and result.narratives:
+        n_tree = Tree("[bold yellow]Red Team Kill-Chain Narratives (MITRE ATLAS)[/bold yellow]")
+        for narr in result.narratives:
+            branch = n_tree.add(
+                f"[bold]{narr.chain_rule_id}[/bold] - {narr.title} ([dim]{narr.resource_address}[/dim])"
+            )
+            for phase in narr.phases:
+                branch.add(
+                    f"[{phase.phase} | {phase.technique}] {phase.resource} ({phase.location}): {phase.detail}"
+                )
+            for check in narr.blue_team_checks[:2]:
+                branch.add(f"[dim]Blue Team Check: {check}[/dim]")
+        capture_console.print(n_tree)
 
     seen_rules: set[str] = set()
     shown = 0

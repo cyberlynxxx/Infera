@@ -1,15 +1,21 @@
-"""Custom Policy-as-Code YAML rule loader and deterministic evaluator."""
+"""Custom Policy-as-Code YAML rule loader (resource + graph-aware rules)."""
 
 from __future__ import annotations
 
 import fnmatch
 import re
+from collections import deque
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from infera.graph.analyzer import (
+    is_gcp_notebook_public,
+    is_publicly_exposed_workload,
+    is_sagemaker_notebook_public,
+)
 from infera.models.finding import (
     ComplianceMapping,
     Finding,
@@ -17,10 +23,10 @@ from infera.models.finding import (
     RuleMetadata,
     Severity,
 )
-from infera.models.graph import InfrastructureGraph
+from infera.models.graph import EdgeType, InfrastructureGraph
 from infera.models.resource import CloudProvider, ResourceNode
 from infera.parsers.tf_resolver import is_unresolved
-from infera.rules.registry import RuleFunc
+from infera.rules.registry import ChainRuleFunc, RuleFunc
 
 MatchOperator = Literal[
     "exists",
@@ -77,6 +83,18 @@ class MatchSpec(BaseModel):
     none_of: list[MatchCondition] = Field(default_factory=list)
 
 
+class GraphMatchSpec(BaseModel):
+    """Multi-hop graph targeting for custom YAML attack-chain policies."""
+
+    source_types: list[str] = Field(min_length=1)
+    source_conditions: list[MatchCondition] = Field(default_factory=list)
+    edge_types: list[str] = Field(default_factory=list)
+    target_types: list[str] = Field(min_length=1)
+    target_conditions: list[MatchCondition] = Field(default_factory=list)
+    max_hops: int = Field(default=3, ge=1, le=8)
+    require_exposure: bool = False
+
+
 class CustomRuleSpec(BaseModel):
     """Strict Pydantic schema for a user-authored YAML security rule."""
 
@@ -89,19 +107,18 @@ class CustomRuleSpec(BaseModel):
     description: str = Field(min_length=3)
     remediation: list[str] | str = Field(default_factory=list)
     patch_snippet: str = ""
-    match: MatchSpec
+    match: MatchSpec | None = None
+    graph_match: GraphMatchSpec | None = None
+
+    @model_validator(mode="after")
+    def _validate_matcher(self) -> CustomRuleSpec:
+        if self.match is None and self.graph_match is None:
+            raise ValueError("Custom rule must define either 'match' or 'graph_match'.")
+        return self
 
 
 def resolve_field_path(node: ResourceNode, field_path: str) -> tuple[bool, Any]:
-    """Resolve a dot-path expression against a ResourceNode.
-
-    Supports:
-    - `properties.<path>` (alias for `node.attributes`)
-    - `attributes.<path>`
-    - `metadata.<path>`
-    - top-level `name`, `address`, `resource_type`, `provider`
-    - bare `<path>` resolving directly inside `node.attributes`
-    """
+    """Resolve a dot-path expression against a ResourceNode."""
     parts = [p for p in field_path.split(".") if p]
     if not parts:
         return (False, None)
@@ -146,6 +163,22 @@ def resolve_field_path(node: ResourceNode, field_path: str) -> tuple[bool, Any]:
     if current is None:
         return (False, None)
     return (True, current)
+
+
+def _scalar_eq(left: Any, right: Any) -> bool:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return bool(left) is bool(right) and type(left) is type(right)
+    return str(left).strip().lower() == str(right).strip().lower()
+
+
+def _value_contains(container: Any, needle: Any) -> bool:
+    if isinstance(container, dict):
+        return str(needle) in container or any(
+            _scalar_eq(v, needle) for v in container.values()
+        )
+    if isinstance(container, list):
+        return any(_scalar_eq(item, needle) for item in container)
+    return str(needle).lower() in str(container).lower()
 
 
 def _evaluate_condition(node: ResourceNode, cond: MatchCondition) -> tuple[bool, str]:
@@ -193,30 +226,29 @@ def _evaluate_condition(node: ResourceNode, cond: MatchCondition) -> tuple[bool,
     return (False, "")
 
 
-def _scalar_eq(left: Any, right: Any) -> bool:
-    if isinstance(left, bool) or isinstance(right, bool):
-        return bool(left) is bool(right) and type(left) is type(right)
-    return str(left).strip().lower() == str(right).strip().lower()
+def _is_node_exposed(node: ResourceNode, graph: InfrastructureGraph) -> bool:
+    if node.resource_type == "aws_sagemaker_notebook_instance":
+        return is_sagemaker_notebook_public(node)
+    if node.resource_type in {"google_workbench_instance", "google_notebooks_instance"}:
+        return is_gcp_notebook_public(node)
+    exposed, _ = is_publicly_exposed_workload(node, graph)
+    return exposed
 
 
-def _value_contains(container: Any, needle: Any) -> bool:
-    if isinstance(container, dict):
-        return str(needle) in container or any(
-            _scalar_eq(v, needle) for v in container.values()
-        )
-    if isinstance(container, list):
-        return any(_scalar_eq(item, needle) for item in container)
-    return str(needle).lower() in str(container).lower()
+def _matches_types(resource_type: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatch(resource_type, pat) for pat in patterns)
 
 
-def _compile_custom_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
+def _compile_resource_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
+    assert spec.match is not None
+    match = spec.match
     steps = [spec.remediation] if isinstance(spec.remediation, str) else list(spec.remediation)
     metadata = RuleMetadata(
         rule_id=spec.id,
         title=spec.title,
         severity=spec.severity,
         provider=spec.provider,
-        target_types=list(spec.match.resource_types),
+        target_types=list(match.resource_types),
         compliance=ComplianceMapping(
             owasp_llm=list(spec.owasp_llm),
             mitre_atlas=list(spec.mitre_atlas),
@@ -230,26 +262,20 @@ def _compile_custom_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
     )
 
     def _evaluator(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
-        if not any(
-            fnmatch.fnmatch(node.resource_type, pat)
-            for pat in spec.match.resource_types
-        ):
+        if not _matches_types(node.resource_type, match.resource_types):
             return []
 
         evidences: list[str] = []
-
-        # all_of: every condition must hold
-        for cond in spec.match.all_of:
+        for cond in match.all_of:
             ok, ev = _evaluate_condition(node, cond)
             if not ok:
                 return []
             if ev:
                 evidences.append(ev)
 
-        # any_of: at least one condition must hold (if specified)
-        if spec.match.any_of:
+        if match.any_of:
             any_evs: list[str] = []
-            for cond in spec.match.any_of:
+            for cond in match.any_of:
                 ok, ev = _evaluate_condition(node, cond)
                 if ok and ev:
                     any_evs.append(ev)
@@ -257,14 +283,12 @@ def _compile_custom_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
                 return []
             evidences.extend(any_evs)
 
-        # none_of: none of these conditions may hold
-        for cond in spec.match.none_of:
+        for cond in match.none_of:
             ok, _ev = _evaluate_condition(node, cond)
             if ok:
                 return []
 
-        # Guard against empty matchers firing blindly on every resource
-        if not spec.match.all_of and not spec.match.any_of and not spec.match.none_of:
+        if not match.all_of and not match.any_of and not match.none_of:
             return []
 
         evidence_text = "; ".join(evidences) if evidences else f"matched custom rule {spec.id}"
@@ -288,9 +312,108 @@ def _compile_custom_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
     return (metadata, _evaluator)
 
 
+def _compile_graph_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, ChainRuleFunc]:
+    assert spec.graph_match is not None
+    gm = spec.graph_match
+    steps = [spec.remediation] if isinstance(spec.remediation, str) else list(spec.remediation)
+    allowed_edges: set[EdgeType] | None = None
+    if gm.edge_types:
+        parsed_edges: set[EdgeType] = set()
+        for raw_e in gm.edge_types:
+            try:
+                parsed_edges.add(EdgeType(raw_e.strip().lower()))
+            except ValueError as exc:
+                raise CustomRuleError(
+                    f"Invalid edge_type '{raw_e}' in custom rule '{spec.id}'."
+                ) from exc
+        allowed_edges = parsed_edges
+
+    metadata = RuleMetadata(
+        rule_id=spec.id,
+        title=spec.title,
+        severity=spec.severity,
+        provider=spec.provider,
+        target_types=list(gm.source_types),
+        compliance=ComplianceMapping(
+            owasp_llm=list(spec.owasp_llm),
+            mitre_atlas=list(spec.mitre_atlas),
+        ),
+        description=spec.description,
+        remediation=RemediationPatch(
+            steps=steps,
+            patch_snippet=spec.patch_snippet,
+        ),
+        is_chain_rule=True,
+    )
+
+    def _chain_eval(graph: InfrastructureGraph) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[str, str]] = set()
+        for src in graph.nodes.values():
+            if not _matches_types(src.resource_type, gm.source_types):
+                continue
+            if gm.require_exposure and not _is_node_exposed(src, graph):
+                continue
+            if not all(_evaluate_condition(src, c)[0] for c in gm.source_conditions):
+                continue
+
+            # Bounded BFS up to gm.max_hops
+            queue: deque[tuple[str, list[str], list[str]]] = deque(
+                [(src.id, [src.address], [])]
+            )
+            visited: set[str] = {src.id}
+            while queue:
+                cur_id, path_addrs, path_edges = queue.popleft()
+                if len(path_edges) >= gm.max_hops:
+                    continue
+                for edge in graph.outgoing(cur_id, allowed_edges):
+                    nxt_id = edge.target_id
+                    nxt = graph.nodes.get(nxt_id)
+                    if nxt is None or nxt_id in visited:
+                        continue
+                    cur_addr = graph.nodes[cur_id].address
+                    nxt_addrs = [*path_addrs, nxt.address]
+                    nxt_edges = [*path_edges, f"{cur_addr} --{edge.edge_type.value}--> {nxt.address}"]
+                    if _matches_types(nxt.resource_type, gm.target_types) and all(
+                        _evaluate_condition(nxt, c)[0] for c in gm.target_conditions
+                    ):
+                        key = (src.id, nxt.id)
+                        if key not in seen:
+                            seen.add(key)
+                            findings.append(
+                                Finding(
+                                    rule_id=metadata.rule_id,
+                                    title=metadata.title,
+                                    severity=metadata.severity,
+                                    provider=src.provider if metadata.provider is CloudProvider.MULTI else metadata.provider,
+                                    resource_id=src.id,
+                                    resource_address=src.address,
+                                    resource_type=src.resource_type,
+                                    location=src.location,
+                                    compliance=metadata.compliance,
+                                    description=metadata.description,
+                                    evidence=f"Graph path: {' -> '.join(nxt_addrs)}",
+                                    remediation=metadata.remediation,
+                                    chain_nodes=nxt_addrs,
+                                    chain_edges=nxt_edges,
+                                )
+                            )
+                    visited.add(nxt_id)
+                    queue.append((nxt_id, nxt_addrs, nxt_edges))
+        return findings
+
+    return (metadata, _chain_eval)
+
+
+def _compile_custom_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc | ChainRuleFunc]:
+    if spec.graph_match is not None and spec.match is None:
+        return _compile_graph_rule(spec)
+    return _compile_resource_rule(spec)
+
+
 def load_custom_rules_from_dir(
     rules_dir: Path,
-) -> list[tuple[RuleMetadata, RuleFunc]]:
+) -> list[tuple[RuleMetadata, RuleFunc | ChainRuleFunc]]:
     """Load and validate all YAML custom rules from a directory or single file."""
     if not rules_dir.exists():
         raise CustomRuleError(f"Custom rules path does not exist: {rules_dir}")
@@ -305,7 +428,7 @@ def load_custom_rules_from_dir(
         )
     )
 
-    compiled: list[tuple[RuleMetadata, RuleFunc]] = []
+    compiled: list[tuple[RuleMetadata, RuleFunc | ChainRuleFunc]] = []
     for file_path in yaml_files:
         try:
             raw_data = yaml.safe_load(file_path.read_text(encoding="utf-8"))

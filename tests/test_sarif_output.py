@@ -1,4 +1,4 @@
-"""Tests verifying strict SARIF 2.1.0 output structure and 60-rule catalog completeness."""
+"""Tests verifying strict SARIF 2.1.0 output structure and 85-rule catalog completeness."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from infera.reporters.sarif import render_sarif_report
 from infera.rules import build_default_registry
 
 
-def test_all_60_rules_registered() -> None:
+def test_all_85_rules_registered() -> None:
     rules = build_default_registry().get_all_metadata()
     rule_ids = {r.rule_id for r in rules}
     expected = (
@@ -23,10 +23,14 @@ def test_all_60_rules_registered() -> None:
         | {f"INF-CICD-{i:03d}" for i in range(1, 5)}
         | {f"INF-AGT-{i:03d}" for i in range(1, 6)}
         | {f"INF-STF-{i:03d}" for i in range(1, 4)}
-        | {f"INF-CHN-{i:03d}" for i in range(1, 11)}
+        | {f"INF-DCK-{i:03d}" for i in range(1, 6)}
+        | {f"INF-APP-{i:03d}" for i in range(1, 7)}
+        | {f"INF-IAM-{i:03d}" for i in range(1, 6)}
+        | {f"INF-FIN-{i:03d}" for i in range(1, 5)}
+        | {f"INF-CHN-{i:03d}" for i in range(1, 16)}
     )
     assert rule_ids == expected
-    assert len(rules) == 60
+    assert len(rules) == 85
 
 
 def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
@@ -40,7 +44,7 @@ def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
 
     driver = sarif["runs"][0]["tool"]["driver"]
     assert driver["name"] == "Infera"
-    assert len(driver["rules"]) == 60
+    assert len(driver["rules"]) == 85
 
     for rule in driver["rules"]:
         assert "shortDescription" in rule

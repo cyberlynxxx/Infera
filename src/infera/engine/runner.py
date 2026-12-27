@@ -20,8 +20,9 @@ from infera.engine.suppressions import (
 )
 from infera.graph.blast_radius import analyze_blast_radius
 from infera.graph.builder import GraphBuilder
+from infera.graph.narratives import generate_kill_chain_narratives
 from infera.models.finding import Finding, Severity
-from infera.models.graph import BlastRadiusReport, InfrastructureGraph
+from infera.models.graph import BlastRadiusReport, InfrastructureGraph, KillChainNarrative
 from infera.models.resource import ResourceNode
 from infera.parsers import BaseParser, default_parsers
 from infera.parsers.base import to_posix_relpath
@@ -57,6 +58,7 @@ class ScanResult(BaseModel):
     parse_errors: list[str] = Field(default_factory=list)
     graph: InfrastructureGraph = Field(default_factory=InfrastructureGraph)
     blast_radius: BlastRadiusReport = Field(default_factory=BlastRadiusReport)
+    narratives: list[KillChainNarrative] = Field(default_factory=list)
     git_diff: GitDiffSummary | None = None
 
     @property
@@ -109,10 +111,26 @@ def _discover_files(target: Path, exclude_patterns: list[str]) -> list[Path]:
     return discovered
 
 
+def _infer_repo_root(file_path: Path, base_dir: Path, default_label: str) -> str:
+    """Detect logical repo boundary via `.infera-repo` marker or explicit multi-repo label."""
+    cur = file_path.resolve().parent
+    base_res = base_dir.resolve()
+    while cur != base_res and base_res in cur.parents:
+        if (cur / ".infera-repo").is_file():
+            return cur.name
+        cur = cur.parent
+    if (base_res / ".infera-repo").is_file():
+        return base_res.name
+    return default_label
+
+
 def _parse_single_file(
     file_path: Path,
     root_dir: Path,
     parsers: list[BaseParser],
+    *,
+    repo_label: str = "",
+    path_prefix: str = "",
 ) -> tuple[bool, list[ResourceNode], list[InlineIgnoreDirective], str | None]:
     matched_parser: BaseParser | None = None
     for parser in parsers:
@@ -123,12 +141,24 @@ def _parse_single_file(
         return (False, [], [], None)
 
     rel_path = to_posix_relpath(file_path, root_dir)
-    directives = scan_inline_ignores(file_path, rel_path)
+    display_rel = f"{path_prefix}/{rel_path}" if path_prefix else rel_path
+    directives = scan_inline_ignores(file_path, display_rel)
+    logical_repo = _infer_repo_root(file_path, root_dir, repo_label)
     try:
         parsed_nodes = matched_parser.parse(file_path, root_dir=root_dir)
-        return (True, parsed_nodes, directives, None)
+        adjusted: list[ResourceNode] = []
+        for n in parsed_nodes:
+            loc = n.location.model_copy(update={"file_path": display_rel}) if path_prefix else n.location
+            meta = dict(n.metadata)
+            nid = n.id
+            if path_prefix:
+                scoped_val = f"{path_prefix}/{meta.get('scope', '.')}".replace("/.", "")
+                meta["scope"] = scoped_val
+                nid = f"{scoped_val}::{n.address}"
+            adjusted.append(n.model_copy(update={"id": nid, "location": loc, "repo_root": logical_repo, "metadata": meta}))
+        return (True, adjusted, directives, None)
     except Exception as exc:
-        return (True, [], directives, f"{rel_path}: {exc}")
+        return (True, [], directives, f"{display_rel}: {exc}")
 
 
 class ScanRunner:
@@ -146,10 +176,11 @@ class ScanRunner:
 
     def scan(
         self,
-        target: Path,
+        target: Path | list[Path],
         *,
         config: InferaConfig | None = None,
         extra_excludes: list[str] | None = None,
+        extra_disabled_rules: set[str] | None = None,
         min_severity: Severity | None = None,
         include_chains: bool = True,
         var_files: list[Path] | None = None,
@@ -163,26 +194,55 @@ class ScanRunner:
         t0 = time.perf_counter()
         cfg = config or InferaConfig()
         excludes = [*cfg.exclude_paths, *(extra_excludes or [])]
-        root_dir = target if target.is_dir() else target.parent
-        files = _discover_files(target, excludes)
+        targets = [target] if isinstance(target, Path) else list(target)
+        is_multi = len(targets) > 1
+        primary = targets[0]
+        root_dir = primary if primary.is_dir() else primary.parent
         active_parsers = (
             default_parsers(var_files=var_files, helm_values=helm_values)
             if (var_files or helm_values)
             else self.parsers
         )
 
+        # Build (file_path, root_dir, repo_label, path_prefix) tuples.
+        work_items: list[tuple[Path, Path, str, str]] = []
+        for t in targets:
+            t_root = t if t.is_dir() else t.parent
+            label = t_root.name if is_multi else ""
+            prefix = t_root.name if is_multi else ""
+            for fpath in _discover_files(t, excludes):
+                work_items.append((fpath, t_root, label, prefix))
+
         nodes: list[ResourceNode] = []
         inline_directives: list[InlineIgnoreDirective] = []
         parse_errors: list[str] = []
         scanned_files = 0
 
-        if workers > 1 and len(files) > 1:
+        if workers > 1 and len(work_items) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 outcomes = list(
-                    pool.map(lambda p: _parse_single_file(p, root_dir, active_parsers), files)
+                    pool.map(
+                        lambda item: _parse_single_file(
+                            item[0],
+                            item[1],
+                            active_parsers,
+                            repo_label=item[2],
+                            path_prefix=item[3],
+                        ),
+                        work_items,
+                    )
                 )
         else:
-            outcomes = [_parse_single_file(p, root_dir, active_parsers) for p in files]
+            outcomes = [
+                _parse_single_file(
+                    item[0],
+                    item[1],
+                    active_parsers,
+                    repo_label=item[2],
+                    path_prefix=item[3],
+                )
+                for item in work_items
+            ]
 
         for matched, parsed_nodes, directives, err in outcomes:
             if not matched:
@@ -196,7 +256,9 @@ class ScanRunner:
         # Sort nodes deterministically before graph construction.
         nodes.sort(key=lambda n: (n.location.file_path, n.location.start_line, n.address))
         graph: InfrastructureGraph = self.graph_builder.build(nodes)
-        disabled = {r.upper() for r in cfg.disabled_rules}
+        disabled = {r.upper() for r in cfg.disabled_rules} | {
+            r.upper() for r in (extra_disabled_rules or set())
+        }
 
         findings = self.registry.evaluate_resource_rules(graph, disabled_rules=disabled)
         if include_chains:
@@ -226,7 +288,6 @@ class ScanRunner:
                 git_changed_files,
             )
             touched_chains = [f for f in touched if f.rule_id.startswith("INF-CHN-")]
-            # Compute baseline score excluding touched findings to report exact delta.
             touched_fps = {f.fingerprint for f in touched}
             prior_findings = [f for f in all_findings if f.fingerprint not in touched_fps]
             prior_br = analyze_blast_radius(graph, prior_findings)
@@ -255,14 +316,19 @@ class ScanRunner:
             )
         )
 
+        target_display = (
+            ", ".join(to_posix_relpath(t, None) for t in targets)
+            if is_multi
+            else to_posix_relpath(primary, None)
+        )
         elapsed_ms = round((time.perf_counter() - t0) * 1000)
-        return ScanResult(
-            target_path=to_posix_relpath(target, None),
+        scan_result = ScanResult(
+            target_path=target_display,
             root_dir=str(root_dir.resolve()),
             scanned_files=scanned_files,
             resource_count=len(graph.nodes),
             edge_count=len(graph.edges),
-            rule_count=len(self.registry.get_all_metadata()),
+            rule_count=len(self.registry.get_all_metadata()) - len(disabled),
             elapsed_ms=elapsed_ms,
             findings=all_findings,
             warnings=supp_outcome.warnings,
@@ -270,4 +336,7 @@ class ScanRunner:
             graph=graph,
             blast_radius=full_blast_radius,
             git_diff=git_diff_summary,
+        )
+        return scan_result.model_copy(
+            update={"narratives": generate_kill_chain_narratives(scan_result)}
         )

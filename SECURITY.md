@@ -4,9 +4,9 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `2.0.x` | Yes |
-| `0.2.x` | Security fixes only |
-| `< 0.2.0` | No |
+| `3.0.x` | Yes |
+| `2.0.x` | Security fixes only |
+| `< 2.0.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -24,4 +24,5 @@ Report suspected security vulnerabilities privately rather than opening a public
 ## Runtime Guarantees
 
 - **Offline execution:** `infera` performs no outbound network calls at runtime and does not require cloud SDK credentials.
-- **Safe parsing:** YAML is loaded via `yaml.SafeLoader`; HCL, JSON, Helm templates, and CloudFormation intrinsics are evaluated in pure Python without executing external binaries or shell commands.
+- **Safe parsing:** YAML is loaded via `yaml.SafeLoader`; Python code is parsed via stdlib `ast` without importing or executing target files; HCL, JSON, Helm templates, Dockerfiles, and CloudFormation intrinsics are evaluated in pure Python without executing external binaries.
+- **Local workbench hardening:** `infera ui` binds strictly to `127.0.0.1` by default (refusing non-loopback hosts unless `--allow-remote` is passed) and enforces a per-session random CSRF token (`X-Infera-Token`) on all `POST` endpoints.

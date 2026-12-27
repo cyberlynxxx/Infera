@@ -18,6 +18,7 @@ class CloudProvider(StrEnum):
     DOCKER = "docker"
     CICD = "cicd"
     AGENTIC = "agentic"
+    PYTHON = "python"
     MULTI = "multi"
 
 
@@ -34,6 +35,8 @@ class ResourceSource(StrEnum):
     CLOUDFORMATION = "cloudformation"
     TFSTATE = "tfstate"
     AGENTIC = "agentic"
+    PYTHON_AST = "python_ast"
+    DOCKERFILE = "dockerfile"
 
 
 class FileLocation(BaseModel):
@@ -56,4 +59,5 @@ class ResourceNode(BaseModel):
     attributes: dict[str, Any] = Field(default_factory=dict)
     references: list[str] = Field(default_factory=list)
     location: FileLocation
+    repo_root: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)

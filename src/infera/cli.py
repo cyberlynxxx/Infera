@@ -1,7 +1,8 @@
-"""Typer CLI entrypoint for `infera`."""
+"""Typer CLI entrypoint for `infera` v3.0.0."""
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -12,12 +13,19 @@ from rich.console import Console
 from rich.table import Table
 
 from infera import __version__
+from infera.bom import generate_ai_bom, render_bom_markdown, render_bom_terminal
 from infera.compliance import FrameworkKey, evaluate_compliance, render_compliance_report
 from infera.config import ConfigError, default_config_yaml, load_config
 from infera.engine.autofix import run_autofix
 from infera.engine.baseline import BaselineError, create_baseline, load_baseline
 from infera.engine.git_diff import GitDiffError, get_git_changed_files
 from infera.engine.runner import ScanRunner
+from infera.graph.simulator import (
+    render_simulation_json,
+    render_simulation_terminal,
+    simulate_remediation,
+)
+from infera.lsp import InferaLSPServer
 from infera.models.finding import Severity
 from infera.models.resource import CloudProvider
 from infera.reporters import (
@@ -30,10 +38,12 @@ from infera.reporters import (
 )
 from infera.rules import RuleRegistry, build_default_registry
 from infera.rules.custom_loader import CustomRuleError, load_custom_rules_from_dir
+from infera.rules.packs import POLICY_PACKS, compute_disabled_for_packs
+from infera.ui.server import run_workbench
 
 app = typer.Typer(
     name="infera",
-    help="Offline deterministic static security platform for Cloud, IaC & AI infrastructure.",
+    help="Offline deterministic static security platform for Cloud, IaC, Code & AI infrastructure.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -58,6 +68,17 @@ class ComplianceFormat(StrEnum):
     HTML = "html"
 
 
+class BomFormat(StrEnum):
+    CYCLONEDX = "cyclonedx"
+    TERMINAL = "terminal"
+    MARKDOWN = "markdown"
+
+
+class SimulateFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
+
+
 def _parse_fail_on_option(value: str | None) -> Severity | None:
     if value is None:
         return None
@@ -79,14 +100,24 @@ def _load_custom_rules_into_registry(
     for rules_dir in rules_dirs:
         compiled = load_custom_rules_from_dir(rules_dir)
         for meta, evaluator in compiled:
-            registry.register_rule(meta, evaluator)
+            if meta.is_chain_rule:
+                registry.register_chain_rule(meta, evaluator)  # type: ignore[arg-type]
+            else:
+                registry.register_rule(meta, evaluator)  # type: ignore[arg-type]
+
+
+def _validate_paths(paths: list[Path], err_console: Console) -> None:
+    for p in paths:
+        if not p.exists():
+            err_console.print(f"[red]Error:[/red] Target path does not exist: {p}")
+            raise typer.Exit(code=2)
 
 
 @app.command("scan")
 def scan_command(
-    path: Annotated[
-        Path,
-        typer.Argument(help="Directory or single file to scan offline."),
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to scan offline."),
     ],
     output_format: Annotated[
         OutputFormat,
@@ -119,6 +150,10 @@ def scan_command(
         list[Path] | None,
         typer.Option("--rules-dir", help="Directory or YAML file of custom organization rules (repeatable)."),
     ] = None,
+    pack: Annotated[
+        list[str] | None,
+        typer.Option("--pack", help="Restrict scan to built-in policy pack(s) (repeatable or comma-separated)."),
+    ] = None,
     var_file: Annotated[
         list[Path] | None,
         typer.Option("--var-file", help="Terraform .tfvars or .tfvars.json file (repeatable)."),
@@ -139,6 +174,10 @@ def scan_command(
         bool,
         typer.Option("--chokepoints/--no-chokepoints", help="Show Chokepoint remediation ROI table."),
     ] = True,
+    narrative: Annotated[
+        bool,
+        typer.Option("--narrative", help="Show MITRE ATLAS Red Team kill-chain narratives."),
+    ] = False,
     workers: Annotated[
         int,
         typer.Option("--workers", min=1, max=16, help="Concurrent parser worker threads."),
@@ -148,15 +187,13 @@ def scan_command(
         typer.Option("--include-chains/--no-chains", help="Enable cross-resource attack chain analysis."),
     ] = True,
 ) -> None:
-    """Scan infrastructure configs for AI/LLM security vulnerabilities and attack chains."""
+    """Scan infrastructure, code, and AI configs for vulnerabilities and attack chains."""
     err_console = Console(stderr=True, legacy_windows=True)
-
-    if not path.exists():
-        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
-        raise typer.Exit(code=2)
+    _validate_paths(paths, err_console)
+    primary = paths[0]
 
     try:
-        cfg = load_config(config_path=config_path, start_dir=path)
+        cfg = load_config(config_path=config_path, start_dir=primary)
     except ConfigError as exc:
         err_console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=2) from exc
@@ -182,14 +219,14 @@ def scan_command(
     changed_files: list[str] | None = None
     if git_diff is not None:
         try:
-            changed_files = get_git_changed_files(path, git_diff)
+            changed_files = get_git_changed_files(primary, git_diff)
         except GitDiffError as exc:
             err_console.print(f"[red]Git diff error:[/red] {exc}")
             raise typer.Exit(code=2) from exc
 
     registry = build_default_registry()
     all_rule_dirs: list[Path] = []
-    base_dir = path if path.is_dir() else path.parent
+    base_dir = primary if primary.is_dir() else primary.parent
     for cfg_dir in cfg.custom_rules_dirs:
         p = Path(cfg_dir)
         all_rule_dirs.append(p if p.is_absolute() else (base_dir / p))
@@ -202,11 +239,22 @@ def scan_command(
         err_console.print(f"[red]Custom rule error:[/red] {exc}")
         raise typer.Exit(code=2) from exc
 
+    extra_disabled: set[str] | None = None
+    if pack:
+        try:
+            all_ids = {r.rule_id for r in registry.get_all_metadata()}
+            extra_disabled = compute_disabled_for_packs(all_ids, pack)
+        except ValueError as exc:
+            err_console.print(f"[red]Policy pack error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
     runner = ScanRunner(registry=registry)
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
     result = runner.scan(
-        path,
+        scan_target,
         config=cfg,
         extra_excludes=exclude or [],
+        extra_disabled_rules=extra_disabled,
         min_severity=severity,
         include_chains=include_chains,
         var_files=var_file or None,
@@ -230,10 +278,19 @@ def scan_command(
     else:
         if output is None:
             console = Console(legacy_windows=True)
-            render_terminal_report(result, console=console, show_chokepoints=chokepoints)
+            render_terminal_report(
+                result,
+                console=console,
+                show_chokepoints=chokepoints,
+                show_narratives=narrative,
+            )
             rendered = ""
         else:
-            rendered = render_terminal_report(result, show_chokepoints=chokepoints)
+            rendered = render_terminal_report(
+                result,
+                show_chokepoints=chokepoints,
+                show_narratives=narrative,
+            )
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +305,126 @@ def scan_command(
     if result.has_findings_at_or_above(threshold):
         raise typer.Exit(code=1)
     raise typer.Exit(code=0)
+
+
+@app.command("bom")
+def bom_command(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to inventory."),
+    ],
+    output_format: Annotated[
+        BomFormat,
+        typer.Option("--format", "-f", help="BOM format: cyclonedx|terminal|markdown."),
+    ] = BomFormat.CYCLONEDX,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write AI-BOM output to a file."),
+    ] = None,
+) -> None:
+    """Generate a CycloneDX 1.6 AI Bill of Materials (models, SDKs, MCP servers, data)."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
+    result = ScanRunner().scan(scan_target)
+    bom = generate_ai_bom(result, target_paths=paths)
+
+    if output_format is BomFormat.CYCLONEDX:
+        rendered = json.dumps(bom, indent=2)
+    elif output_format is BomFormat.MARKDOWN:
+        rendered = render_bom_markdown(bom)
+    else:
+        rendered = render_bom_terminal(bom)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered, encoding="utf-8")
+        Console(legacy_windows=True).print(f"Wrote AI-BOM ({output_format.value}) to {output}")
+    else:
+        typer.echo(rendered)
+
+
+@app.command("simulate")
+def simulate_command(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to simulate remediation on."),
+    ],
+    fix: Annotated[
+        list[str] | None,
+        typer.Option("--fix", help="Node address/ID or rule ID to simulate fixing (repeatable)."),
+    ] = None,
+    top: Annotated[
+        int,
+        typer.Option("--top", min=0, help="Auto-simulate fixing the top N chokepoints."),
+    ] = 0,
+    output_format: Annotated[
+        SimulateFormat,
+        typer.Option("--format", "-f", help="Simulation output format."),
+    ] = SimulateFormat.TERMINAL,
+) -> None:
+    """Simulate Blast Radius and attack-chain reduction without touching files on disk."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
+    result = ScanRunner().scan(scan_target)
+    sim = simulate_remediation(
+        result,
+        fix_nodes=fix or [],
+        top_chokepoints=top,
+    )
+    if output_format is SimulateFormat.JSON:
+        typer.echo(render_simulation_json(sim))
+    else:
+        typer.echo(render_simulation_terminal(sim))
+
+
+@app.command("lsp")
+def lsp_command() -> None:
+    """Start the pure-Python JSON-RPC Language Server over stdin/stdout."""
+    code = InferaLSPServer().run()
+    raise typer.Exit(code=code)
+
+
+@app.command("ui")
+def ui_command(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to inspect interactively."),
+    ],
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind address (defaults strictly to loopback 127.0.0.1)."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", min=1, max=65535, help="Local HTTP port."),
+    ] = 8420,
+    no_browser: Annotated[
+        bool,
+        typer.Option("--no-browser", help="Do not automatically open the browser."),
+    ] = False,
+    allow_remote: Annotated[
+        bool,
+        typer.Option("--allow-remote", help="Allow binding non-loopback addresses."),
+    ] = False,
+) -> None:
+    """Launch the local Apple-style interactive Infera Workbench."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+    try:
+        run_workbench(
+            paths,
+            host=host,
+            port=port,
+            open_browser=not no_browser,
+            allow_remote=allow_remote,
+        )
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
 
 
 @baseline_app.command("create")
@@ -272,7 +449,10 @@ def baseline_create_command(
 
 @app.command("compliance")
 def compliance_command(
-    path: Annotated[Path, typer.Argument(help="Directory or file to evaluate.")],
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to evaluate."),
+    ],
     framework: Annotated[
         str,
         typer.Option("--framework", help="Framework: all|owasp|atlas|nist|eu-ai-act|iso42001."),
@@ -286,7 +466,7 @@ def compliance_command(
         typer.Option("--output", "-o", help="Write compliance report to a file."),
     ] = None,
 ) -> None:
-    """Evaluate Cloud & AI compliance across OWASP LLM, MITRE ATLAS, NIST AI RMF, EU AI Act, and ISO 42001."""
+    """Evaluate compliance across OWASP LLM, MITRE ATLAS, NIST AI RMF, EU AI Act, and ISO 42001."""
     err_console = Console(stderr=True, legacy_windows=True)
     valid_fw = {"all", "owasp", "atlas", "nist", "eu-ai-act", "iso42001"}
     fw_norm = framework.strip().lower()
@@ -295,12 +475,11 @@ def compliance_command(
             f"[red]Error:[/red] Invalid --framework '{framework}'. Choose one of: {', '.join(sorted(valid_fw))}."
         )
         raise typer.Exit(code=2)
-    if not path.exists():
-        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
-        raise typer.Exit(code=2)
+    _validate_paths(paths, err_console)
 
     registry = build_default_registry()
-    result = ScanRunner(registry=registry).scan(path)
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
+    result = ScanRunner(registry=registry).scan(scan_target)
     fw_key: FrameworkKey = fw_norm  # type: ignore[assignment]
     report = evaluate_compliance(result, registry, framework=fw_key)
     rendered = render_compliance_report(report, output_format=output_format.value)
@@ -374,9 +553,29 @@ def rules_command(
         list[Path] | None,
         typer.Option("--rules-dir", help="Include custom YAML rules from directory or file."),
     ] = None,
+    pack: Annotated[
+        list[str] | None,
+        typer.Option("--pack", help="Filter rules to built-in policy pack(s)."),
+    ] = None,
+    list_packs: Annotated[
+        bool,
+        typer.Option("--list-packs", help="List built-in policy packs and exit."),
+    ] = False,
 ) -> None:
-    """List all registered Infera security rules."""
+    """List all registered Infera security rules or built-in policy packs."""
     err_console = Console(stderr=True, legacy_windows=True)
+    console = Console(legacy_windows=True)
+
+    if list_packs:
+        p_table = Table(title=f"Infera Policy Packs ({len(POLICY_PACKS)})", box=box.ASCII)
+        p_table.add_column("Pack Name", width=22)
+        p_table.add_column("Rules", width=7)
+        p_table.add_column("Description", overflow="fold")
+        for p in POLICY_PACKS.values():
+            p_table.add_row(p.name, str(len(p.rule_ids)), p.description)
+        console.print(p_table)
+        return
+
     registry = build_default_registry()
     if rules_dir:
         try:
@@ -387,12 +586,20 @@ def rules_command(
 
     rules = registry.get_all_metadata()
 
+    if pack:
+        try:
+            all_ids = {r.rule_id for r in rules}
+            disabled = compute_disabled_for_packs(all_ids, pack)
+            rules = [r for r in rules if r.rule_id not in disabled]
+        except ValueError as exc:
+            err_console.print(f"[red]Policy pack error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
     if provider is not None:
         rules = [r for r in rules if r.provider is provider]
     if severity is not None:
         rules = [r for r in rules if r.severity is severity]
 
-    console = Console(legacy_windows=True)
     table = Table(
         title=f"Infera Security Rules ({len(rules)})",
         box=box.ASCII,

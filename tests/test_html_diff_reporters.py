@@ -39,9 +39,13 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert "g-fit" in html_out
     assert "node-inspector" in html_out
 
-    # Chokepoint ROI table & Compliance matrix tab.
+    # Chokepoint ROI table, Compliance matrix, AI-BOM tab, Narratives, What-If simulation.
     assert "chokepoint-tbody" in html_out
     assert "comp-tbody" in html_out
+    assert "bom-tbody" in html_out
+    assert "AI-BOM" in html_out
+    assert "NARRATIVES" in html_out
+    assert "Simulate Fix" in html_out
     assert "Auto-Fixable" in html_out
 
     # No legacy template tells (dark-blue #1e293b cards, thick left-accent border stripes).

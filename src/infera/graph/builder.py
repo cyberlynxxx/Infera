@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
+from infera.graph.iam_eval import annotate_escalation_edges
 from infera.models.graph import EdgeType, InfrastructureGraph, ResourceEdge
 from infera.models.resource import ResourceNode
 from infera.parsers.hcl_normalizer import as_list, as_str, extract_terraform_references
@@ -90,7 +91,11 @@ class GraphBuilder:
         self._link_agentic_mcp(graph)
         self._link_tfstate_and_backends(graph)
         self._link_kubernetes_resources(graph)
+        self._link_kubernetes_rbac(graph)
         self._link_docker_compose_services(graph)
+        self._link_code_to_cloud(graph)
+        self._link_cross_repo(graph)
+        annotate_escalation_edges(graph)
         return graph
 
     def _link_terraform_references(self, graph: InfrastructureGraph) -> None:
@@ -470,6 +475,64 @@ class GraphBuilder:
                                 )
                             )
 
+    def _link_kubernetes_rbac(self, graph: InfrastructureGraph) -> None:
+        bindings = graph.get_by_type("k8s_rolebinding", "k8s_clusterrolebinding")
+        if not bindings:
+            return
+        roles = graph.get_by_type("k8s_role", "k8s_clusterrole")
+        sas = graph.get_by_type("k8s_serviceaccount")
+
+        for b in bindings:
+            b_ns = str(b.metadata.get("namespace", "default"))
+            role_ref = b.attributes.get("roleRef")
+            if isinstance(role_ref, dict):
+                r_kind = str(role_ref.get("kind", "")).lower()
+                r_name = str(role_ref.get("name", ""))
+                for r in roles:
+                    if r.name != r_name:
+                        continue
+                    if r_kind == "clusterrole" and r.resource_type == "k8s_clusterrole":
+                        graph.add_edge(
+                            ResourceEdge(
+                                source_id=b.id,
+                                target_id=r.id,
+                                edge_type=EdgeType.REFERENCES,
+                                label="binds clusterrole",
+                            )
+                        )
+                    elif (
+                        r_kind == "role"
+                        and r.resource_type == "k8s_role"
+                        and str(r.metadata.get("namespace", "default")) == b_ns
+                    ):
+                        graph.add_edge(
+                            ResourceEdge(
+                                source_id=b.id,
+                                target_id=r.id,
+                                edge_type=EdgeType.REFERENCES,
+                                label="binds role",
+                            )
+                        )
+            subjects = b.attributes.get("subjects")
+            if isinstance(subjects, list):
+                for subj in subjects:
+                    if not isinstance(subj, dict):
+                        continue
+                    if str(subj.get("kind", "")).lower() != "serviceaccount":
+                        continue
+                    s_name = str(subj.get("name", ""))
+                    s_ns = str(subj.get("namespace") or b_ns)
+                    for sa in sas:
+                        if sa.name == s_name and str(sa.metadata.get("namespace", "default")) == s_ns:
+                            graph.add_edge(
+                                ResourceEdge(
+                                    source_id=sa.id,
+                                    target_id=b.id,
+                                    edge_type=EdgeType.USES_SERVICE_ACCOUNT,
+                                    label="bound by",
+                                )
+                            )
+
     def _link_docker_compose_services(self, graph: InfrastructureGraph) -> None:
         services = graph.get_by_type("docker_compose_service")
         by_scope_and_name: dict[tuple[str, str], ResourceNode] = {
@@ -573,6 +636,120 @@ class GraphBuilder:
                             target_id=mcp.id,
                             edge_type=EdgeType.CONNECTS_TO,
                             label="invokes mcp tool",
+                        )
+                    )
+
+    def _link_code_to_cloud(self, graph: InfrastructureGraph) -> None:
+        apps = graph.get_by_type("python_ai_app")
+        dockerfiles = graph.get_by_type("dockerfile_image")
+        workloads = graph.get_by_type(
+            "k8s_deployment",
+            "k8s_statefulset",
+            "k8s_pod",
+            "docker_compose_service",
+        )
+
+        # python_ai_app -> python_model_loader / python_agent_tool (intra-file refs)
+        for app in apps:
+            scope = str(app.metadata.get("scope", "."))
+            for ref in app.references:
+                target = graph.get_by_address(ref, scope=scope)
+                if target is not None and target.id != app.id:
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=app.id,
+                            target_id=target.id,
+                            edge_type=EdgeType.REFERENCES,
+                            label="loads/invokes",
+                        )
+                    )
+
+            # python_ai_app -> dockerfile_image (same dir / COPY / CMD entrypoint)
+            for df in dockerfiles:
+                df_scope = str(df.metadata.get("scope", "."))
+                cmd_text = " ".join(
+                    [*df.attributes.get("entrypoint", []), *df.attributes.get("cmd", [])]
+                ).lower()
+                copy_sources = " ".join(
+                    str(s).lower()
+                    for cp in df.attributes.get("copy", [])
+                    if isinstance(cp, dict)
+                    for s in cp.get("sources", [])
+                )
+                same_dir = scope == df_scope or scope.startswith(f"{df_scope}/")
+                mentions_app = app.name.lower() in cmd_text or app.name.lower() in copy_sources
+                if same_dir or mentions_app:
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=app.id,
+                            target_id=df.id,
+                            edge_type=EdgeType.PACKAGES_CODE,
+                            label="packaged in image",
+                        )
+                    )
+
+        # dockerfile_image -> K8s / Helm / Compose workloads (image hint or same dir)
+        for df in dockerfiles:
+            df_scope = str(df.metadata.get("scope", "."))
+            hint = str(df.attributes.get("image_hint", "")).lower().replace("_", "-")
+            for wl in workloads:
+                wl_scope = str(wl.metadata.get("scope", "."))
+                wl_images: list[str] = []
+                if wl.resource_type == "docker_compose_service":
+                    wl_images.append(str(wl.attributes.get("image", "")).lower())
+                    if wl.attributes.get("build"):
+                        wl_images.append(str(wl.attributes.get("build", "")).lower())
+                else:
+                    for c in wl.metadata.get("containers", []):
+                        if isinstance(c, dict):
+                            wl_images.append(str(c.get("image", "")).lower())
+                img_str = " ".join(wl_images)
+                hint_match = bool(hint and len(hint) >= 3 and (hint in img_str or hint in wl.name.lower()))
+                scope_match = df_scope == wl_scope
+                if hint_match or scope_match:
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=df.id,
+                            target_id=wl.id,
+                            edge_type=EdgeType.DEPLOYS_IMAGE,
+                            label="deploys image",
+                        )
+                    )
+
+    def _link_cross_repo(self, graph: InfrastructureGraph) -> None:
+        all_nodes = list(graph.nodes.values())
+        if len({n.repo_root for n in all_nodes if n.repo_root}) < 2:
+            return
+        targets = [
+            n
+            for n in all_nodes
+            if n.repo_root
+            and (
+                n.resource_type in {"aws_s3_bucket", "google_storage_bucket", "aws_iam_role", "aws_bedrockagent_agent", "azurerm_cognitive_account"}
+                or n.resource_type in {"k8s_service", "k8s_deployment", "docker_compose_service"}
+            )
+        ]
+        for src in all_nodes:
+            if not src.repo_root:
+                continue
+            if src.resource_type not in {"python_ai_app", "agentic_mcp_server", "dockerfile_image"}:
+                continue
+            src_text = f"{src.attributes}".lower()
+            for tgt in targets:
+                if not tgt.repo_root or tgt.repo_root == src.repo_root:
+                    continue
+                tokens = {tgt.name.lower()}
+                for k in ("bucket", "name", "display_name"):
+                    val = tgt.attributes.get(k)
+                    if isinstance(val, str) and len(val) >= 4:
+                        tokens.add(val.lower())
+                if any(len(tok) >= 4 and tok in src_text for tok in tokens):
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=src.id,
+                            target_id=tgt.id,
+                            edge_type=EdgeType.CONNECTS_TO,
+                            label="cross-repo ref",
                         )
                     )
 

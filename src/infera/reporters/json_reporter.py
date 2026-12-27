@@ -42,5 +42,6 @@ def render_json_report(result: ScanResult) -> str:
         "suppressed": [f.model_dump(mode="json") for f in result.suppressed_findings],
         "baselined": [f.model_dump(mode="json") for f in result.baselined_findings],
         "attack_chains": [f.model_dump(mode="json") for f in result.attack_chain_findings],
+        "narratives": [n.model_dump(mode="json") for n in result.narratives],
     }
     return json.dumps(payload, indent=2)
