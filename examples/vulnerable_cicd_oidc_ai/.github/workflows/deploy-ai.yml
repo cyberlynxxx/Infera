@@ -1,0 +1,31 @@
+name: Deploy AI Pipeline
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  OPENAI_API_KEY: "sk-ci-fake00000000000000000000"
+
+jobs:
+  deploy-model:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Assume AWS AI Role via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/github-ai-deployer
+          aws-region: us-east-1
+
+      - name: Debug secret
+        run: echo ${{ secrets.HF_TOKEN }}

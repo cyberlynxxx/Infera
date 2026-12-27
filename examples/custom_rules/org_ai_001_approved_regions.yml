@@ -1,0 +1,33 @@
+id: ORG-AI-001
+title: AI Resource Deployed Outside Approved Cloud Regions
+severity: high
+provider: multi
+owasp_llm:
+  - LLM02
+mitre_atlas:
+  - AML.T0025
+description: >-
+  Enterprise data-residency policy requires Azure OpenAI and GCP Vertex AI
+  workloads to reside exclusively in approved sovereign regions.
+remediation:
+  - Redeploy the AI resource into an approved region (us-east-1, us-west-2, eu-west-1, eastus, us-central1).
+  - Document any residency exception with a time-bounded suppression in .infera.yml.
+patch_snippet: |
+  location = "eastus"
+match:
+  resource_types:
+    - azurerm_cognitive_account
+    - azurerm_machine_learning_workspace
+    - google_vertex_ai_endpoint
+    - google_workbench_instance
+  all_of:
+    - field: properties.location
+      operator: exists
+    - field: properties.location
+      operator: not_in
+      value:
+        - us-east-1
+        - us-west-2
+        - eu-west-1
+        - eastus
+        - us-central1

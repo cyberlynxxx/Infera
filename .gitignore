@@ -28,6 +28,7 @@ htmlcov/
 
 # Scan outputs & local secrets
 *.sarif
+infera-report.html
 .env
 .env.*
 

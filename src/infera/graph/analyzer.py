@@ -9,6 +9,7 @@ from infera.models.graph import EdgeType, InfrastructureGraph
 from infera.models.resource import ResourceNode
 from infera.parsers.hcl_normalizer import as_bool, as_str
 from infera.parsers.iam_policy import extract_assume_role_principals, extract_iam_statements
+from infera.parsers.tf_resolver import is_unresolved
 
 _LLM_TOKENS = (
     "ollama",
@@ -610,7 +611,10 @@ def role_has_broad_tool_execution(
 
 
 def is_sagemaker_notebook_public(node: ResourceNode) -> bool:
-    val = as_str(node.attributes.get("direct_internet_access"))
+    raw = node.attributes.get("direct_internet_access")
+    if is_unresolved(raw):
+        return False
+    val = as_str(raw)
     return val is None or val.lower() == "enabled"
 
 
@@ -619,5 +623,7 @@ def is_gcp_notebook_public(node: ResourceNode) -> bool:
     val: Any = node.attributes.get("disable_public_ip")
     if val is None and isinstance(gce, dict):
         val = gce.get("disable_public_ip")
+    if is_unresolved(val):
+        return False
     # In GCP notebooks/workbench, omitting disable_public_ip defaults to public IP enabled.
     return as_bool(val, default=False) is not True

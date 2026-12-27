@@ -19,6 +19,10 @@ spec:
             privileged: false
             allowPrivilegeEscalation: false
             runAsUser: 1000
+          resources:
+            limits:
+              memory: "32Gi"
+              nvidia.com/gpu: "1"
           env:
             - name: OPENAI_API_KEY
               valueFrom:

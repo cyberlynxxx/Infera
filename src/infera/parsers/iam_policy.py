@@ -172,30 +172,40 @@ def extract_iam_statements(
     return statements
 
 
+def extract_assume_role_statements(
+    role_node: ResourceNode,
+    graph: InfrastructureGraph | None = None,
+) -> list[dict[str, Any]]:
+    """Extract normalized trust policy statements from an `aws_iam_role`."""
+    raw_trust = role_node.attributes.get("assume_role_policy")
+    if raw_trust is None:
+        return []
+
+    doc = parse_embedded_policy_doc(raw_trust)
+    if doc is not None and "Statement" in doc:
+        return [
+            _normalize_aws_statement(s)
+            for s in as_list(doc.get("Statement"))
+            if isinstance(s, dict)
+        ]
+    if isinstance(raw_trust, str) and graph is not None:
+        stmts: list[dict[str, Any]] = []
+        scope = str(role_node.metadata.get("scope", "."))
+        for ref in extract_terraform_references(raw_trust):
+            target = graph.get_by_address(ref, scope=scope)
+            if target is not None:
+                stmts.extend(extract_iam_statements(target, graph))
+        return stmts
+    return []
+
+
 def extract_assume_role_principals(
     role_node: ResourceNode,
     graph: InfrastructureGraph | None = None,
 ) -> list[str]:
     """Extract service principals from an `aws_iam_role`'s trust policy."""
     principals: list[str] = []
-    raw_trust = role_node.attributes.get("assume_role_policy")
-    if raw_trust is None:
-        return principals
-
-    doc = parse_embedded_policy_doc(raw_trust)
-    stmts: list[dict[str, Any]] = []
-    if doc is not None and "Statement" in doc:
-        stmts = [
-            _normalize_aws_statement(s)
-            for s in as_list(doc.get("Statement"))
-            if isinstance(s, dict)
-        ]
-    elif isinstance(raw_trust, str) and graph is not None:
-        scope = str(role_node.metadata.get("scope", "."))
-        for ref in extract_terraform_references(raw_trust):
-            target = graph.get_by_address(ref, scope=scope)
-            if target is not None:
-                stmts.extend(extract_iam_statements(target, graph))
+    stmts = extract_assume_role_statements(role_node, graph)
 
     for stmt in stmts:
         if stmt.get("Effect", "Allow").lower() != "allow":

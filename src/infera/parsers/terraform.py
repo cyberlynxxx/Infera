@@ -20,6 +20,7 @@ from infera.parsers.hcl_normalizer import (
     normalize_hcl_attributes,
     unquote_hcl_string,
 )
+from infera.parsers.tf_resolver import TerraformContext, TerraformResolver
 
 
 def _infer_provider(resource_type: str) -> CloudProvider:
@@ -47,6 +48,9 @@ def is_terraform_plan_json(data: Any) -> bool:
 class TerraformParser(BaseParser):
     """Parses `.tf` HCL2 files and Terraform Plan `.json` outputs."""
 
+    def __init__(self, var_files: list[Path] | None = None) -> None:
+        self.resolver = TerraformResolver(var_files=var_files)
+
     def can_parse(self, path: Path) -> bool:
         suffix = path.suffix.lower()
         if suffix == ".tf":
@@ -71,13 +75,16 @@ class TerraformParser(BaseParser):
 
         if path.suffix.lower() == ".json":
             return self._parse_plan_json(content, rel_path, scope)
-        return self._parse_hcl(content, rel_path, scope)
+        ctx = self.resolver.build_context(path.resolve().parent)
+        return self._parse_hcl(content, rel_path, scope, ctx=ctx)
 
     def _parse_hcl(
         self,
         content: str,
         rel_path: str,
         scope: str,
+        *,
+        ctx: TerraformContext | None = None,
     ) -> list[ResourceNode]:
         parsed = hcl2.loads(content)
         nodes: list[ResourceNode] = []
@@ -95,6 +102,11 @@ class TerraformParser(BaseParser):
                     name = unquote_hcl_string(str(raw_name))
                     attrs = normalize_hcl_attributes(raw_attrs)
                     refs = extract_terraform_references(raw_attrs)
+                    if ctx is not None:
+                        attrs = self.resolver.resolve_value(attrs, ctx)
+                        for extra_ref in extract_terraform_references(attrs):
+                            if extra_ref not in refs:
+                                refs.append(extra_ref)
                     start_line, end_line = resolve_hcl_block_lines(
                         content, "resource", resource_type, name
                     )
@@ -131,6 +143,11 @@ class TerraformParser(BaseParser):
                     name = unquote_hcl_string(str(raw_name))
                     attrs = normalize_hcl_attributes(raw_attrs)
                     refs = extract_terraform_references(raw_attrs)
+                    if ctx is not None:
+                        attrs = self.resolver.resolve_value(attrs, ctx)
+                        for extra_ref in extract_terraform_references(attrs):
+                            if extra_ref not in refs:
+                                refs.append(extra_ref)
                     start_line, end_line = resolve_hcl_block_lines(
                         content, "data", data_type, name
                     )

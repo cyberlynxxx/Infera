@@ -7,7 +7,7 @@ services:
       QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}"
       QDRANT__SERVICE__ENABLE_TLS: "true"
   litellm:
-    image: ghcr.io/berriai/litellm:main-latest
+    image: ghcr.io/berriai/litellm:v1.52.0
     ports:
       - "127.0.0.1:4000:4000"
     environment:

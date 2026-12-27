@@ -132,3 +132,9 @@ resource "aws_bedrockagent_knowledge_base" "vuln_kb" {
     }
   }
 }
+
+resource "aws_bedrock_guardrail" "vuln_guardrail" {
+  name                      = "vuln-guardrail"
+  blocked_input_messaging   = "Blocked"
+  blocked_outputs_messaging = "Blocked"
+}

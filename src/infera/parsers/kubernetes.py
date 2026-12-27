@@ -106,6 +106,11 @@ def _normalize_containers(pod_spec: dict[str, Any]) -> list[dict[str, Any]]:
                         if isinstance(c.get("volumeMounts"), list)
                         else []
                     ),
+                    "resources": (
+                        c.get("resources")
+                        if isinstance(c.get("resources"), dict)
+                        else {}
+                    ),
                     "is_init": section == "initContainers",
                 }
             )

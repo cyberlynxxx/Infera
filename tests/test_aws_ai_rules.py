@@ -1,4 +1,4 @@
-"""Tests for AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-008)."""
+"""Tests for AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-010)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tests.conftest import finding_ids, scan_path
 
-ALL_AWS_RULES = {f"INF-AWS-{i:03d}" for i in range(1, 9)}
+ALL_AWS_RULES = {f"INF-AWS-{i:03d}" for i in range(1, 11)}
 
 
 def test_aws_ai_rules_true_positives(fixtures_dir: Path) -> None:

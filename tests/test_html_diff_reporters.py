@@ -1,0 +1,37 @@
+"""Tests for offline single-file HTML attack-graph and unified diff reporters."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from infera.engine.runner import ScanRunner
+from infera.reporters import render_diff_report, render_html_report
+
+
+def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> None:
+    result = ScanRunner().scan(fixtures_dir / "aws_vulnerable.tf")
+    html_out = render_html_report(result)
+
+    assert "<!DOCTYPE html>" in html_out
+    assert '<svg id="attack-graph"' in html_out
+    assert "GRAPH_NODES" in html_out
+    assert "GRAPH_EDGES" in html_out
+    assert "INF-CHN-001" in html_out
+
+    # Guarantee zero external CDN script/link/stylesheet loads.
+    assert not re.search(r'<script[^>]+src=["\']https?://', html_out, re.IGNORECASE)
+    assert not re.search(r'<link[^>]+href=["\']https?://', html_out, re.IGNORECASE)
+    assert "@import url(" not in html_out.lower()
+
+
+def test_diff_report_emits_valid_unified_diff(fixtures_dir: Path) -> None:
+    result = ScanRunner().scan(fixtures_dir / "azure_vulnerable.tf")
+    diff_out = render_diff_report(result)
+
+    assert "--- a/azure_vulnerable.tf" in diff_out
+    assert "+++ b/azure_vulnerable.tf" in diff_out
+    assert "public_network_access_enabled = false" in diff_out
+    assert "local_auth_enabled = false" in diff_out
+    assert "outbound_network_access_restricted = true" in diff_out
+    assert "# Manual Remediation Guidance" in diff_out

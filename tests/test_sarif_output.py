@@ -10,19 +10,21 @@ from infera.reporters.sarif import render_sarif_report
 from infera.rules import build_default_registry
 
 
-def test_all_28_rules_registered() -> None:
+def test_all_40_rules_registered() -> None:
     rules = build_default_registry().get_all_metadata()
     rule_ids = {r.rule_id for r in rules}
     expected = (
-        {f"INF-AWS-{i:03d}" for i in range(1, 9)}
+        {f"INF-AWS-{i:03d}" for i in range(1, 11)}
         | {f"INF-GCP-{i:03d}" for i in range(1, 6)}
         | {f"INF-AZR-{i:03d}" for i in range(1, 6)}
         | {f"INF-K8S-{i:03d}" for i in range(1, 4)}
         | {f"INF-VDB-{i:03d}" for i in range(1, 4)}
-        | {f"INF-CHN-{i:03d}" for i in range(1, 5)}
+        | {f"INF-MLO-{i:03d}" for i in range(1, 5)}
+        | {f"INF-CICD-{i:03d}" for i in range(1, 5)}
+        | {f"INF-CHN-{i:03d}" for i in range(1, 7)}
     )
     assert rule_ids == expected
-    assert len(rules) == 28
+    assert len(rules) == 40
 
 
 def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
@@ -36,7 +38,7 @@ def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
 
     driver = sarif["runs"][0]["tool"]["driver"]
     assert driver["name"] == "Infera"
-    assert len(driver["rules"]) == 28
+    assert len(driver["rules"]) == 40
 
     for rule in driver["rules"]:
         assert "shortDescription" in rule

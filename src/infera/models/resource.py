@@ -16,6 +16,7 @@ class CloudProvider(StrEnum):
     AZURE = "azure"
     KUBERNETES = "kubernetes"
     DOCKER = "docker"
+    CICD = "cicd"
     MULTI = "multi"
 
 
@@ -27,6 +28,7 @@ class ResourceSource(StrEnum):
     KUBERNETES = "kubernetes"
     DOCKER_COMPOSE = "docker_compose"
     IAM_POLICY = "iam_policy"
+    GITHUB_ACTIONS = "github_actions"
 
 
 class FileLocation(BaseModel):

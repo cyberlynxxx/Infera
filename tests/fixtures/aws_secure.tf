@@ -16,6 +16,33 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "rag_sse" {
   }
 }
 
+resource "aws_s3_bucket_public_access_block" "rag_pab" {
+  bucket                  = aws_s3_bucket.rag_data.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_bedrock_guardrail" "secure_guardrail" {
+  name                      = "secure-guardrail"
+  blocked_input_messaging   = "Blocked input"
+  blocked_outputs_messaging = "Blocked output"
+  sensitive_information_policy_config {
+    pii_entities_config {
+      action = "ANONYMIZE"
+      type   = "EMAIL"
+    }
+  }
+  content_policy_config {
+    filters_config {
+      input_strength  = "HIGH"
+      output_strength = "HIGH"
+      type            = "PROMPT_ATTACK"
+    }
+  }
+}
+
 resource "aws_iam_role" "sagemaker_exec" {
   name = "sagemaker-secure-exec-role"
   assume_role_policy = jsonencode({

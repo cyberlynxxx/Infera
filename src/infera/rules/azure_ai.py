@@ -16,6 +16,7 @@ from infera.parsers.hcl_normalizer import (
     as_str,
     unwrap_single_block,
 )
+from infera.parsers.tf_resolver import is_unresolved
 from infera.rules.registry import RuleRegistry
 
 
@@ -181,7 +182,10 @@ INF_AZR_005 = RuleMetadata(
 def _eval_azr_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if not _is_azure_ai_cognitive_kind(node):
         return []
-    public_enabled = as_bool(node.attributes.get("public_network_access_enabled"), default=True)
+    raw_pub = node.attributes.get("public_network_access_enabled")
+    if is_unresolved(raw_pub):
+        return []
+    public_enabled = as_bool(raw_pub, default=True)
     if public_enabled is False:
         return []
     acls = unwrap_single_block(node.attributes.get("network_acls"))
@@ -200,7 +204,10 @@ def _eval_azr_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
 def _eval_azr_002(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if not _is_azure_ai_cognitive_kind(node):
         return []
-    local_auth = as_bool(node.attributes.get("local_auth_enabled"), default=True)
+    raw_auth = node.attributes.get("local_auth_enabled")
+    if is_unresolved(raw_auth):
+        return []
+    local_auth = as_bool(raw_auth, default=True)
     if local_auth is True:
         return [
             _make_finding(

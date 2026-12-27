@@ -129,6 +129,8 @@ def as_str(value: Any) -> str | None:
     """Safely coerce a scalar attribute into a stripped string, or None."""
     if value is None or isinstance(value, (dict, list, bool)):
         return None
+    if type(value).__name__ == "UnresolvedRef":
+        return None
     text = str(value).strip()
     return text if text else None
 

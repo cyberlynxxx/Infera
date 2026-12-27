@@ -41,6 +41,7 @@ class ScanResult(BaseModel):
     """Structured result of an Infera offline infrastructure scan."""
 
     target_path: str
+    root_dir: str = ""
     scanned_files: int
     resource_count: int
     edge_count: int
@@ -48,6 +49,7 @@ class ScanResult(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     parse_errors: list[str] = Field(default_factory=list)
+    graph: InfrastructureGraph = Field(default_factory=InfrastructureGraph)
 
     @property
     def active_findings(self) -> list[Finding]:
@@ -116,12 +118,14 @@ class ScanRunner:
         extra_excludes: list[str] | None = None,
         min_severity: Severity | None = None,
         include_chains: bool = True,
+        var_files: list[Path] | None = None,
         today: date | None = None,
     ) -> ScanResult:
         cfg = config or InferaConfig()
         excludes = [*cfg.exclude_paths, *(extra_excludes or [])]
         root_dir = target if target.is_dir() else target.parent
         files = _discover_files(target, excludes)
+        active_parsers = default_parsers(var_files=var_files) if var_files else self.parsers
 
         nodes: list[ResourceNode] = []
         inline_directives: list[InlineIgnoreDirective] = []
@@ -130,7 +134,7 @@ class ScanRunner:
 
         for file_path in files:
             matched_parser: BaseParser | None = None
-            for parser in self.parsers:
+            for parser in active_parsers:
                 if parser.can_parse(file_path):
                     matched_parser = parser
                     break
@@ -180,6 +184,7 @@ class ScanRunner:
 
         return ScanResult(
             target_path=to_posix_relpath(target, None),
+            root_dir=str(root_dir.resolve()),
             scanned_files=scanned_files,
             resource_count=len(graph.nodes),
             edge_count=len(graph.edges),
@@ -187,4 +192,5 @@ class ScanRunner:
             findings=all_findings,
             warnings=supp_outcome.warnings,
             parse_errors=parse_errors,
+            graph=graph,
         )

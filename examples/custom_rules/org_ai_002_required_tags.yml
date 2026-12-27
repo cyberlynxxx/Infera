@@ -1,0 +1,29 @@
+id: ORG-AI-002
+title: Cloud AI Resource Missing Required CostCenter or Owner Tags
+severity: medium
+provider: multi
+owasp_llm:
+  - LLM06
+mitre_atlas:
+  - AML.T0029
+description: >-
+  All managed cloud AI endpoints, notebooks, and workspaces must declare both
+  CostCenter and Owner tags for FinOps chargeback and incident response routing.
+remediation:
+  - Add tags containing CostCenter and Owner to the resource definition.
+patch_snippet: |
+  tags = {
+    CostCenter = "AI-PLATFORM-101"
+    Owner      = "ml-security@company.example"
+  }
+match:
+  resource_types:
+    - aws_sagemaker_*
+    - aws_bedrockagent_*
+    - azurerm_cognitive_account
+    - azurerm_machine_learning_workspace
+  any_of:
+    - field: properties.tags.CostCenter
+      operator: not_exists
+    - field: properties.tags.Owner
+      operator: not_exists

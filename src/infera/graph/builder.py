@@ -86,6 +86,7 @@ class GraphBuilder:
         self._link_iam_policy_storage(graph)
         self._link_gcp_iam_and_buckets(graph)
         self._link_bedrock_knowledge_bases(graph)
+        self._link_github_actions_oidc(graph)
         self._link_kubernetes_resources(graph)
         self._link_docker_compose_services(graph)
         return graph
@@ -506,3 +507,42 @@ class GraphBuilder:
                                 label=f"env:{key}",
                             )
                         )
+
+    def _link_github_actions_oidc(self, graph: InfrastructureGraph) -> None:
+        workflows = graph.get_by_type("github_actions_workflow")
+        if not workflows:
+            return
+        aws_roles = graph.get_by_type("aws_iam_role")
+        gcp_sas = graph.get_by_type("google_service_account")
+
+        for wf in workflows:
+            for ref in wf.references:
+                if ref.startswith("aws_iam_role:"):
+                    role_name = ref.split(":", 1)[1].strip()
+                    for role in aws_roles:
+                        cand_name = as_str(role.attributes.get("name")) or role.name
+                        if cand_name == role_name or role.name == role_name:
+                            graph.add_edge(
+                                ResourceEdge(
+                                    source_id=wf.id,
+                                    target_id=role.id,
+                                    edge_type=EdgeType.ASSUMES_ROLE,
+                                    label="oidc assumes role",
+                                )
+                            )
+                elif ref.startswith("google_service_account:"):
+                    sa_email = ref.split(":", 1)[1].strip().lower()
+                    for sa in gcp_sas:
+                        cand_email = (as_str(sa.attributes.get("email")) or "").lower()
+                        cand_id = (as_str(sa.attributes.get("account_id")) or sa.name).lower()
+                        if (cand_email and cand_email == sa_email) or (
+                            cand_id and sa_email.startswith(f"{cand_id}@")
+                        ):
+                            graph.add_edge(
+                                ResourceEdge(
+                                    source_id=wf.id,
+                                    target_id=sa.id,
+                                    edge_type=EdgeType.USES_SERVICE_ACCOUNT,
+                                    label="oidc workload identity",
+                                )
+                            )

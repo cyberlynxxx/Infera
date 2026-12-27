@@ -20,6 +20,7 @@ from infera.parsers.hcl_normalizer import (
     as_str,
     unwrap_single_block,
 )
+from infera.parsers.tf_resolver import is_unresolved
 from infera.rules.registry import RuleRegistry
 
 
@@ -213,6 +214,9 @@ def _extract_gcp_service_account(node: ResourceNode) -> str | None:
 
 
 def _eval_gcp_002(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    raw_sa = node.attributes.get("service_account")
+    if is_unresolved(raw_sa):
+        return []
     sa = _extract_gcp_service_account(node)
     if sa is None:
         return [

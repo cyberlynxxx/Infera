@@ -24,6 +24,14 @@ from infera.models.finding import (
 from infera.models.graph import EdgeType, InfrastructureGraph
 from infera.models.resource import CloudProvider, ResourceNode
 from infera.parsers.hcl_normalizer import as_str, parse_embedded_policy_doc, unwrap_single_block
+from infera.rules.cicd_ai import (
+    has_broad_github_oidc_trust,
+    is_untrusted_pr_target_oidc_workflow,
+)
+from infera.rules.mlops import (
+    has_unpinned_model_or_image,
+    has_unsafe_deserialization,
+)
 from infera.rules.registry import RuleRegistry
 
 INF_CHN_001 = RuleMetadata(
@@ -146,6 +154,69 @@ INF_CHN_004 = RuleMetadata(
             "      secretKeyRef:\n"
             "        name: llm-api-keys\n"
             "        key: openai-api-key"
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_005 = RuleMetadata(
+    rule_id="INF-CHN-005",
+    title="Attack Chain: Untrusted GitHub Actions PR Workflow -> Broad OIDC Role -> Cloud AI Access",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["github_actions_workflow"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0044"]),
+    description=(
+        "A `pull_request_target` GitHub Actions workflow assumes a linked Terraform IAM role "
+        "whose GitHub OIDC trust policy allows overly broad `sub` claims and grants broad "
+        "AI/S3/Bedrock permissions, enabling fork pull requests to compromise cloud AI assets."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Replace `pull_request_target` with `pull_request` and remove OIDC permissions on untrusted PR runs.",
+            "Pin `token.actions.githubusercontent.com:sub` to an exact repository and protected branch/environment.",
+            "Scope IAM permissions attached to the CI/CD role to least privilege.",
+        ],
+        patch_snippet=(
+            'on:\n'
+            '  push:\n'
+            '    branches: [main]\n'
+            '# In Terraform IAM trust policy:\n'
+            '"token.actions.githubusercontent.com:sub" = "repo:org/repo:ref:refs/heads/main"'
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_006 = RuleMetadata(
+    rule_id="INF-CHN-006",
+    title="Attack Chain: Public MLOps/LLM -> Unsafe Deserialization -> Privileged Container",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=[
+        "docker_compose_service",
+        "k8s_deployment",
+        "k8s_pod",
+        "k8s_statefulset",
+    ],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0012"]),
+    description=(
+        "A publicly exposed LLM inference or MLOps service runs with unsafe model "
+        "deserialization (`trust_remote_code` / `ALLOW_PICKLE`) or unpinned models inside "
+        "a privileged, root, or sensitive-hostPath container, enabling unauthenticated RCE "
+        "to host breakout."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Remove public exposure and bind the service behind an authenticated gateway.",
+            "Disable `trust_remote_code`/`ALLOW_PICKLE` and pin immutable model SHA revisions.",
+            "Drop container privileges, run as non-root, and remove sensitive `hostPath` mounts.",
+        ],
+        patch_snippet=(
+            "securityContext:\n"
+            "  runAsNonRoot: true\n"
+            "  runAsUser: 1000\n"
+            "  privileged: false"
         ),
     ),
     is_chain_rule=True,
@@ -434,9 +505,145 @@ def _eval_chn_004(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+def _is_privileged_container_node(node: ResourceNode) -> tuple[bool, str]:
+    reasons: list[str] = []
+    if node.resource_type == "docker_compose_service":
+        if node.attributes.get("privileged") is True:
+            reasons.append("privileged: true")
+        user_val = str(node.attributes.get("user") or "").strip()
+        if user_val in {"0", "root", "0:0"}:
+            reasons.append(f"user: {user_val}")
+        for vol in node.attributes.get("volumes", []):
+            if isinstance(vol, str) and "/var/run/docker.sock" in vol:
+                reasons.append("mounts /var/run/docker.sock")
+    elif node.resource_type.startswith("k8s_"):
+        if bool(node.metadata.get("host_network")):
+            reasons.append("hostNetwork: true")
+        pod_sc = node.metadata.get("pod_security_context", {})
+        if isinstance(pod_sc, dict) and pod_sc.get("runAsUser") == 0:
+            reasons.append("pod runAsUser: 0")
+        for c in node.metadata.get("containers", []):
+            if not isinstance(c, dict):
+                continue
+            sc = c.get("securityContext", {})
+            if isinstance(sc, dict):
+                if sc.get("privileged") is True:
+                    reasons.append(f"container '{c.get('name')}' privileged: true")
+                if sc.get("runAsUser") == 0:
+                    reasons.append(f"container '{c.get('name')}' runAsUser: 0")
+        for vol in node.metadata.get("volumes", []):
+            if isinstance(vol, dict):
+                hp = vol.get("hostPath")
+                if isinstance(hp, dict):
+                    p = str(hp.get("path", "")).strip()
+                    if p in {"/var/run/docker.sock", "/etc", "/", "/proc", "/sys", "/root"}:
+                        reasons.append(f"hostPath: {p}")
+    return (bool(reasons), "; ".join(dict.fromkeys(reasons)))
+
+
+def _eval_chn_005(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for wf in graph.get_by_type("github_actions_workflow"):
+        is_pr_oidc, wf_ev = is_untrusted_pr_target_oidc_workflow(wf)
+        if not is_pr_oidc:
+            continue
+        for role_edge in graph.outgoing(wf.id, {EdgeType.ASSUMES_ROLE}):
+            role = graph.nodes.get(role_edge.target_id)
+            if role is None:
+                continue
+            broad_trust, trust_ev = has_broad_github_oidc_trust(role, graph)
+            if not broad_trust:
+                continue
+            has_storage, pol_list, storage_ev = role_has_broad_storage_access(role, graph)
+            has_tool, tool_pol, tool_ev = role_has_broad_tool_execution(role, graph)
+            if not (has_storage or has_tool):
+                continue
+            pol_node = tool_pol if tool_pol is not None else (pol_list[0] if pol_list else None)
+            pol_ev = tool_ev or storage_ev
+            chain_nodes = [wf.address, role.address]
+            chain_edges = [f"{wf.address} --oidc_assumes_role--> {role.address} ({trust_ev})"]
+            if pol_node is not None:
+                chain_nodes.append(pol_node.address)
+                chain_edges.append(f"{role.address} --attaches_policy--> {pol_node.address}")
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_005.rule_id,
+                    title=INF_CHN_005.title,
+                    severity=INF_CHN_005.severity,
+                    provider=CloudProvider.MULTI,
+                    resource_id=wf.id,
+                    resource_address=wf.address,
+                    resource_type=wf.resource_type,
+                    location=wf.location,
+                    compliance=INF_CHN_005.compliance,
+                    description=INF_CHN_005.description,
+                    evidence=f"{wf.address} ({wf_ev}) -> {role.address} ({trust_ev}) -> {pol_ev}",
+                    remediation=INF_CHN_005.remediation,
+                    chain_nodes=chain_nodes,
+                    chain_edges=chain_edges,
+                )
+            )
+    return findings
+
+
+def _eval_chn_006(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for node in graph.get_by_type(
+        "docker_compose_service",
+        "k8s_deployment",
+        "k8s_pod",
+        "k8s_statefulset",
+    ):
+        exposed, exp_ev = is_publicly_exposed_workload(node, graph)
+        if not exposed:
+            continue
+        unsafe_deser, deser_ev = has_unsafe_deserialization(node)
+        unpinned, pin_ev = has_unpinned_model_or_image(node)
+        if not (unsafe_deser or unpinned):
+            continue
+        priv, priv_ev = _is_privileged_container_node(node)
+        if not priv:
+            continue
+        risk_ev = deser_ev if unsafe_deser else pin_ev
+        exposing_nodes = [
+            src.address
+            for edge in graph.incoming(node.id, {EdgeType.EXPOSES_WORKLOAD})
+            if (src := graph.nodes.get(edge.source_id)) is not None
+        ]
+        chain_nodes = [*exposing_nodes, node.address] if exposing_nodes else [node.address]
+        chain_edges = (
+            [f"{addr} --exposes--> {node.address}" for addr in exposing_nodes]
+            + [
+                f"{node.address} --unsafe_model_loading--> {risk_ev}",
+                f"{node.address} --privileged_runtime--> {priv_ev}",
+            ]
+        )
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_006.rule_id,
+                title=INF_CHN_006.title,
+                severity=INF_CHN_006.severity,
+                provider=node.provider,
+                resource_id=node.id,
+                resource_address=node.address,
+                resource_type=node.resource_type,
+                location=node.location,
+                compliance=INF_CHN_006.compliance,
+                description=INF_CHN_006.description,
+                evidence=f"{exp_ev}; {risk_ev}; {priv_ev}",
+                remediation=INF_CHN_006.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=chain_edges,
+            )
+        )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-004)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-006)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
     registry.register_chain_rule(INF_CHN_004, _eval_chn_004)
+    registry.register_chain_rule(INF_CHN_005, _eval_chn_005)
+    registry.register_chain_rule(INF_CHN_006, _eval_chn_006)

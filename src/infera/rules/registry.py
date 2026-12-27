@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -70,9 +71,11 @@ class RuleRegistry:
             entry = self._rules[rule_id]
             if entry.evaluator is None:
                 continue
-            targets = set(entry.metadata.target_types)
+            targets = entry.metadata.target_types
             for node in graph.nodes.values():
-                if "*" in targets or node.resource_type in targets:
+                if "*" in targets or any(
+                    fnmatch.fnmatch(node.resource_type, pat) for pat in targets
+                ):
                     findings.extend(entry.evaluator(node, graph))
         return findings
 

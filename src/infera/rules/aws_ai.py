@@ -7,6 +7,7 @@ from typing import Any
 from infera.graph.analyzer import (
     find_wildcard_ai_statements,
     is_ai_iam_policy,
+    is_ai_named,
     is_sagemaker_notebook_public,
 )
 from infera.models.finding import (
@@ -25,6 +26,7 @@ from infera.parsers.hcl_normalizer import (
     parse_embedded_policy_doc,
     unwrap_single_block,
 )
+from infera.parsers.tf_resolver import is_unresolved
 from infera.rules.registry import RuleRegistry
 
 
@@ -284,6 +286,73 @@ INF_AWS_008 = RuleMetadata(
 )
 
 
+INF_AWS_009 = RuleMetadata(
+    rule_id="INF-AWS-009",
+    title="AI/Training/RAG S3 Bucket Missing Public Access Block or KMS Encryption",
+    severity=Severity.HIGH,
+    provider=CloudProvider.AWS,
+    target_types=["aws_s3_bucket"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "An S3 bucket storing AI training data, RAG corpora, or model weights lacks "
+        "a linked `aws_s3_bucket_public_access_block` with all four flags set to `true` "
+        "or lacks a KMS `aws_s3_bucket_server_side_encryption_configuration`."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Attach an `aws_s3_bucket_public_access_block` with all 4 flags set to `true`.",
+            "Attach an `aws_s3_bucket_server_side_encryption_configuration` using `sse_algorithm = \"aws:kms\"` and a customer-managed KMS key.",
+        ],
+        patch_snippet=(
+            'resource "aws_s3_bucket_public_access_block" "rag_pab" {\n'
+            "  bucket                  = aws_s3_bucket.rag_data.id\n"
+            "  block_public_acls       = true\n"
+            "  block_public_policy     = true\n"
+            "  ignore_public_acls      = true\n"
+            "  restrict_public_buckets = true\n"
+            "}"
+        ),
+    ),
+)
+
+INF_AWS_010 = RuleMetadata(
+    rule_id="INF-AWS-010",
+    title="Bedrock Guardrail Missing PII Redaction or Content Filters",
+    severity=Severity.MEDIUM,
+    provider=CloudProvider.AWS,
+    target_types=["aws_bedrock_guardrail"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0051"]),
+    description=(
+        "An `aws_bedrock_guardrail` resource omits `sensitive_information_policy_config` "
+        "(PII detection/redaction) or `content_policy_config` (prompt-attack and harmful "
+        "content filtering), weakening runtime LLM safety boundaries."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Add `sensitive_information_policy_config` to block or anonymize PII entities.",
+            "Add `content_policy_config` with `PROMPT_ATTACK` and harmful-content filters.",
+        ],
+        patch_snippet=(
+            'resource "aws_bedrock_guardrail" "secure" {\n'
+            "  sensitive_information_policy_config {\n"
+            "    pii_entities_config {\n"
+            '      action = "ANONYMIZE"\n'
+            '      type   = "EMAIL"\n'
+            "    }\n"
+            "  }\n"
+            "  content_policy_config {\n"
+            "    filters_config {\n"
+            '      input_strength  = "HIGH"\n'
+            '      output_strength = "HIGH"\n'
+            '      type            = "PROMPT_ATTACK"\n'
+            "    }\n"
+            "  }\n"
+            "}"
+        ),
+    ),
+)
+
+
 def _eval_aws_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if is_sagemaker_notebook_public(node):
         raw = as_str(node.attributes.get("direct_internet_access"))
@@ -297,7 +366,10 @@ def _eval_aws_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
 
 
 def _eval_aws_002(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
-    raw = as_str(node.attributes.get("root_access"))
+    raw_val = node.attributes.get("root_access")
+    if is_unresolved(raw_val):
+        return []
+    raw = as_str(raw_val)
     if raw is None or raw.lower() == "enabled":
         ev = (
             f"root_access is \"{raw}\""
@@ -519,8 +591,97 @@ def _eval_aws_008(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
     return []
 
 
+def _bucket_matches_helper(bucket: ResourceNode, helper: ResourceNode) -> bool:
+    bscope = str(bucket.metadata.get("scope", "."))
+    hscope = str(helper.metadata.get("scope", "."))
+    if bscope != hscope:
+        return False
+    if bucket.address in helper.references:
+        return True
+    bname = as_str(bucket.attributes.get("bucket")) or bucket.name
+    hbucket = as_str(helper.attributes.get("bucket")) or ""
+    return bool(bname and hbucket == bname)
+
+
+def _eval_aws_009(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    bname = as_str(node.attributes.get("bucket")) or node.name
+    is_ai_bucket = is_ai_named(bname) or is_ai_named(node.name)
+    if not is_ai_bucket:
+        for edge in graph.incoming(node.id):
+            src = graph.nodes.get(edge.source_id)
+            if src is not None and src.resource_type.startswith(
+                ("aws_sagemaker_", "aws_bedrock", "aws_iam_")
+            ):
+                is_ai_bucket = True
+                break
+    if not is_ai_bucket:
+        return []
+
+    issues: list[str] = []
+    # Check public access block (all 4 flags must be true).
+    pabs = [
+        p
+        for p in graph.get_by_type("aws_s3_bucket_public_access_block")
+        if _bucket_matches_helper(node, p)
+    ]
+    if not pabs:
+        issues.append("missing aws_s3_bucket_public_access_block")
+    else:
+        required_flags = (
+            "block_public_acls",
+            "block_public_policy",
+            "ignore_public_acls",
+            "restrict_public_buckets",
+        )
+        all_ok = any(
+            all(as_bool(p.attributes.get(flag), default=False) is True for flag in required_flags)
+            for p in pabs
+        )
+        if not all_ok:
+            issues.append("aws_s3_bucket_public_access_block does not enable all 4 flags")
+
+    # Check KMS SSE configuration.
+    has_kms_sse = False
+    inline_sse = unwrap_single_block(node.attributes.get("server_side_encryption_configuration"))
+    if inline_sse is not None and "kms" in str(inline_sse).lower():
+        has_kms_sse = True
+    if not has_kms_sse:
+        for sse in graph.get_by_type("aws_s3_bucket_server_side_encryption_configuration"):
+            if not _bucket_matches_helper(node, sse):
+                continue
+            rules = as_list(sse.attributes.get("rule"))
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                default_sse = unwrap_single_block(
+                    rule.get("apply_server_side_encryption_by_default")
+                )
+                if default_sse is not None:
+                    alg = (as_str(default_sse.get("sse_algorithm")) or "").lower()
+                    if "kms" in alg:
+                        has_kms_sse = True
+                        break
+    if not has_kms_sse:
+        issues.append("missing KMS server_side_encryption_configuration")
+
+    if issues:
+        return [_make_finding(INF_AWS_009, node, "; ".join(issues))]
+    return []
+
+
+def _eval_aws_010(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    issues: list[str] = []
+    if not unwrap_single_block(node.attributes.get("sensitive_information_policy_config")):
+        issues.append("missing sensitive_information_policy_config (PII redaction)")
+    if not unwrap_single_block(node.attributes.get("content_policy_config")):
+        issues.append("missing content_policy_config (prompt-attack/content filters)")
+    if issues:
+        return [_make_finding(INF_AWS_010, node, "; ".join(issues))]
+    return []
+
+
 def register_aws_ai_rules(registry: RuleRegistry) -> None:
-    """Register all AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-008)."""
+    """Register all AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-010)."""
     registry.register_rule(INF_AWS_001, _eval_aws_001)
     registry.register_rule(INF_AWS_002, _eval_aws_002)
     registry.register_rule(INF_AWS_003, _eval_aws_003)
@@ -529,3 +690,5 @@ def register_aws_ai_rules(registry: RuleRegistry) -> None:
     registry.register_rule(INF_AWS_006, _eval_aws_006)
     registry.register_rule(INF_AWS_007, _eval_aws_007)
     registry.register_rule(INF_AWS_008, _eval_aws_008)
+    registry.register_rule(INF_AWS_009, _eval_aws_009)
+    registry.register_rule(INF_AWS_010, _eval_aws_010)

@@ -17,12 +17,15 @@ from infera.engine.runner import ScanRunner
 from infera.models.finding import Severity
 from infera.models.resource import CloudProvider
 from infera.reporters import (
+    render_diff_report,
+    render_html_report,
     render_json_report,
     render_markdown_report,
     render_sarif_report,
     render_terminal_report,
 )
-from infera.rules import build_default_registry
+from infera.rules import RuleRegistry, build_default_registry
+from infera.rules.custom_loader import CustomRuleError, load_custom_rules_from_dir
 
 app = typer.Typer(
     name="infera",
@@ -37,6 +40,8 @@ class OutputFormat(StrEnum):
     SARIF = "sarif"
     JSON = "json"
     MARKDOWN = "markdown"
+    HTML = "html"
+    DIFF = "diff"
 
 
 def _parse_fail_on_option(value: str | None) -> Severity | None:
@@ -51,6 +56,16 @@ def _parse_fail_on_option(value: str | None) -> Severity | None:
         raise typer.BadParameter(
             f"Invalid --fail-on value '{value}'. Choose low, medium, high, critical, or none."
         ) from exc
+
+
+def _load_custom_rules_into_registry(
+    registry: RuleRegistry,
+    rules_dirs: list[Path],
+) -> None:
+    for rules_dir in rules_dirs:
+        compiled = load_custom_rules_from_dir(rules_dir)
+        for meta, evaluator in compiled:
+            registry.register_rule(meta, evaluator)
 
 
 @app.command("scan")
@@ -86,6 +101,14 @@ def scan_command(
         list[str] | None,
         typer.Option("--exclude", "-e", help="Glob pattern to exclude (repeatable)."),
     ] = None,
+    rules_dir: Annotated[
+        list[Path] | None,
+        typer.Option("--rules-dir", help="Directory or YAML file of custom organization rules (repeatable)."),
+    ] = None,
+    var_file: Annotated[
+        list[Path] | None,
+        typer.Option("--var-file", help="Terraform .tfvars or .tfvars.json file for variable resolution (repeatable)."),
+    ] = None,
     include_chains: Annotated[
         bool,
         typer.Option("--include-chains/--no-chains", help="Enable cross-resource attack chain analysis."),
@@ -115,6 +138,20 @@ def scan_command(
         threshold = cfg.fail_on
 
     registry = build_default_registry()
+    all_rule_dirs: list[Path] = []
+    base_dir = path if path.is_dir() else path.parent
+    for cfg_dir in cfg.custom_rules_dirs:
+        p = Path(cfg_dir)
+        all_rule_dirs.append(p if p.is_absolute() else (base_dir / p))
+    if rules_dir:
+        all_rule_dirs.extend(rules_dir)
+
+    try:
+        _load_custom_rules_into_registry(registry, all_rule_dirs)
+    except (CustomRuleError, ValueError) as exc:
+        err_console.print(f"[red]Custom rule error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
     runner = ScanRunner(registry=registry)
     result = runner.scan(
         path,
@@ -122,6 +159,7 @@ def scan_command(
         extra_excludes=exclude or [],
         min_severity=severity,
         include_chains=include_chains,
+        var_files=var_file or None,
     )
 
     if output_format is OutputFormat.SARIF:
@@ -130,6 +168,10 @@ def scan_command(
         rendered = render_json_report(result)
     elif output_format is OutputFormat.MARKDOWN:
         rendered = render_markdown_report(result)
+    elif output_format is OutputFormat.HTML:
+        rendered = render_html_report(result)
+    elif output_format is OutputFormat.DIFF:
+        rendered = render_diff_report(result)
     else:
         if output is None:
             console = Console(legacy_windows=True)
@@ -163,9 +205,21 @@ def rules_command(
         Severity | None,
         typer.Option("--severity", "-s", help="Filter rules by severity."),
     ] = None,
+    rules_dir: Annotated[
+        list[Path] | None,
+        typer.Option("--rules-dir", help="Include custom YAML rules from directory or file."),
+    ] = None,
 ) -> None:
     """List all registered Infera security rules."""
+    err_console = Console(stderr=True, legacy_windows=True)
     registry = build_default_registry()
+    if rules_dir:
+        try:
+            _load_custom_rules_into_registry(registry, rules_dir)
+        except (CustomRuleError, ValueError) as exc:
+            err_console.print(f"[red]Custom rule error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
     rules = registry.get_all_metadata()
 
     if provider is not None:

@@ -32,6 +32,7 @@ class InferaConfig(BaseModel):
     fail_on: Severity | None = Severity.HIGH
     exclude_paths: list[str] = Field(default_factory=list)
     disabled_rules: list[str] = Field(default_factory=list)
+    custom_rules_dirs: list[str] = Field(default_factory=list)
     strict_suppressions: bool = True
     suppressions: list[SuppressionEntry] = Field(default_factory=list)
 
@@ -49,6 +50,9 @@ def default_config_yaml() -> str:
         "  - \"**/.venv/**\"\n"
         "\n"
         "disabled_rules: []\n"
+        "\n"
+        "custom_rules_dirs: []\n"
+        "  # - policies/infera-rules\n"
         "\n"
         "suppressions: []\n"
         "  # - rule_id: INF-AWS-002\n"
