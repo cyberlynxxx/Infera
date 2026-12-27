@@ -114,7 +114,7 @@ def _add_component(
 
 def _extract_models_from_node(node: ResourceNode) -> list[str]:
     models: list[str] = []
-    if node.resource_type == "python_ai_app":
+    if node.resource_type in {"python_ai_app", "ts_ai_app", "ts_mcp_server"}:
         for m in as_list(node.attributes.get("models")):
             if isinstance(m, str) and m not in models:
                 models.append(m)
@@ -252,8 +252,8 @@ def generate_ai_bom(
             )
             node_to_ref.setdefault(node.id, m_ref)
 
-        # Extract AI frameworks/libraries from Python AST.
-        if node.resource_type == "python_ai_app":
+        # Extract AI frameworks/libraries from Python & TS/JS AST.
+        if node.resource_type in {"python_ai_app", "ts_ai_app", "ts_mcp_server"}:
             for fw in as_list(node.attributes.get("frameworks")):
                 fw_name = str(fw)
                 fw_ref = _make_ref("lib", fw_name)
@@ -262,7 +262,7 @@ def generate_ai_bom(
                     bom_ref=fw_ref,
                     comp_type="library",
                     name=fw_name,
-                    description="AI/ML library imported in Python application",
+                    description=f"AI/ML library imported in {node.resource_type}",
                     properties={
                         "infera:source_file": node.location.file_path,
                         "infera:category": "library",
@@ -274,10 +274,47 @@ def generate_ai_bom(
                 bom_ref=app_ref,
                 comp_type="application",
                 name=node.name,
-                description=f"Python AI application ({node.location.file_path})",
-                properties={**base_props, "infera:category": "python_app"},
+                description=f"AI application component ({node.location.file_path})",
+                properties={**base_props, "infera:category": node.resource_type},
             )
             node_to_ref[node.id] = app_ref
+            continue
+
+        # Supply-chain tokenizer configs, weights, and dependency manifests
+        if node.resource_type in {"model_artifact_config", "model_weight_artifact"}:
+            m_ref = _make_ref("artifact", node.id)
+            _add_component(
+                components,
+                bom_ref=m_ref,
+                comp_type="machine-learning-model",
+                name=node.name,
+                description=f"Model artifact ({node.resource_type})",
+                properties={**base_props, "infera:category": node.resource_type},
+            )
+            node_to_ref[node.id] = m_ref
+            continue
+
+        if node.resource_type == "ai_dependency_manifest":
+            for dep in as_list(node.attributes.get("dependencies")):
+                if not isinstance(dep, dict):
+                    continue
+                d_name = str(dep.get("name", ""))
+                if not d_name:
+                    continue
+                d_ref = _make_ref("lib", d_name)
+                _add_component(
+                    components,
+                    bom_ref=d_ref,
+                    comp_type="library",
+                    name=d_name,
+                    version=str(dep.get("spec", "")),
+                    description=f"Declared AI dependency in {node.location.file_path}",
+                    properties={
+                        "infera:source_file": node.location.file_path,
+                        "infera:category": "library",
+                        "infera:unpinned": "true" if dep.get("unpinned") else "false",
+                    },
+                )
             continue
 
         # Vector DBs, datasets, RAG buckets, knowledge bases -> data

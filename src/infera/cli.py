@@ -1,4 +1,4 @@
-"""Typer CLI entrypoint for `infera` v3.0.0."""
+"""Typer CLI entrypoint for `infera` v4.0.0."""
 
 from __future__ import annotations
 
@@ -13,13 +13,26 @@ from rich.console import Console
 from rich.table import Table
 
 from infera import __version__
-from infera.bom import generate_ai_bom, render_bom_markdown, render_bom_terminal
+from infera.bom import (
+    generate_ai_bom,
+    generate_cyclonedx_vex,
+    render_bom_markdown,
+    render_bom_terminal,
+)
 from infera.compliance import FrameworkKey, evaluate_compliance, render_compliance_report
 from infera.config import ConfigError, default_config_yaml, load_config
 from infera.engine.autofix import run_autofix
 from infera.engine.baseline import BaselineError, create_baseline, load_baseline
 from infera.engine.git_diff import GitDiffError, get_git_changed_files
 from infera.engine.runner import ScanRunner
+from infera.engine.trend import (
+    compare_scans,
+    compute_git_trend,
+    render_scan_diff_json,
+    render_scan_diff_terminal,
+    render_trend_json,
+    render_trend_terminal,
+)
 from infera.graph.simulator import (
     render_simulation_json,
     render_simulation_terminal,
@@ -33,7 +46,9 @@ from infera.reporters import (
     render_html_report,
     render_json_report,
     render_markdown_report,
+    render_pr_comment,
     render_sarif_report,
+    render_scan_diff_pr_comment,
     render_terminal_report,
 )
 from infera.rules import RuleRegistry, build_default_registry
@@ -59,6 +74,19 @@ class OutputFormat(StrEnum):
     MARKDOWN = "markdown"
     HTML = "html"
     DIFF = "diff"
+    VEX = "vex"
+    PR_COMMENT = "pr-comment"
+
+
+class DiffScanFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
+    PR_COMMENT = "pr-comment"
+
+
+class TrendFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
 
 
 class ComplianceFormat(StrEnum):
@@ -275,6 +303,13 @@ def scan_command(
         rendered = render_html_report(result)
     elif output_format is OutputFormat.DIFF:
         rendered = render_diff_report(result)
+    elif output_format is OutputFormat.VEX:
+        rendered = json.dumps(
+            generate_cyclonedx_vex(result, include_bom_components=True, target_paths=paths),
+            indent=2,
+        )
+    elif output_format is OutputFormat.PR_COMMENT:
+        rendered = render_pr_comment(result)
     else:
         if output is None:
             console = Console(legacy_windows=True)
@@ -321,6 +356,10 @@ def bom_command(
         Path | None,
         typer.Option("--output", "-o", help="Write AI-BOM output to a file."),
     ] = None,
+    with_vex: Annotated[
+        bool,
+        typer.Option("--with-vex", help="Include CycloneDX 1.6 VEX vulnerabilities analysis array."),
+    ] = False,
 ) -> None:
     """Generate a CycloneDX 1.6 AI Bill of Materials (models, SDKs, MCP servers, data)."""
     err_console = Console(stderr=True, legacy_windows=True)
@@ -328,7 +367,11 @@ def bom_command(
 
     scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
     result = ScanRunner().scan(scan_target)
-    bom = generate_ai_bom(result, target_paths=paths)
+    bom = (
+        generate_cyclonedx_vex(result, include_bom_components=True, target_paths=paths)
+        if with_vex
+        else generate_ai_bom(result, target_paths=paths)
+    )
 
     if output_format is BomFormat.CYCLONEDX:
         rendered = json.dumps(bom, indent=2)
@@ -343,6 +386,53 @@ def bom_command(
         Console(legacy_windows=True).print(f"Wrote AI-BOM ({output_format.value}) to {output}")
     else:
         typer.echo(rendered)
+
+
+@app.command("diff-scans")
+def diff_scans_command(
+    old_scan: Annotated[Path, typer.Argument(help="Baseline JSON report from `infera scan --format json`.")],
+    new_scan: Annotated[Path, typer.Argument(help="New JSON report from `infera scan --format json`.")],
+    output_format: Annotated[
+        DiffScanFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json|pr-comment."),
+    ] = DiffScanFormat.TERMINAL,
+) -> None:
+    """Compare two JSON scan reports and show Blast Radius and finding deltas."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths([old_scan, new_scan], err_console)
+    try:
+        diff = compare_scans(old_scan, new_scan)
+    except (OSError, json.JSONDecodeError) as exc:
+        err_console.print(f"[red]Error:[/red] Failed to read scan JSON: {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if output_format is DiffScanFormat.JSON:
+        typer.echo(render_scan_diff_json(diff))
+    elif output_format is DiffScanFormat.PR_COMMENT:
+        typer.echo(render_scan_diff_pr_comment(diff))
+    else:
+        typer.echo(render_scan_diff_terminal(diff))
+
+
+@app.command("trend")
+def trend_command(
+    path: Annotated[Path, typer.Argument(help="Repository directory to evaluate risk trend across commits.")],
+    commits: Annotated[int, typer.Option("--commits", min=1, max=30, help="Number of recent commits to scan.")] = 5,
+    output_format: Annotated[
+        TrendFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json."),
+    ] = TrendFormat.TERMINAL,
+) -> None:
+    """Track Blast Radius and Critical finding trend across recent git commits safely."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    if not path.exists():
+        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
+        raise typer.Exit(code=2)
+    points = compute_git_trend(path, commits=commits)
+    if output_format is TrendFormat.JSON:
+        typer.echo(render_trend_json(points))
+    else:
+        typer.echo(render_trend_terminal(points))
 
 
 @app.command("simulate")

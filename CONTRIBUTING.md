@@ -28,6 +28,9 @@ pip install -e ".[dev]"
    - `python_ai.py` (`INF-APP-*`)
    - `iam_escalation.py` (`INF-IAM-*`)
    - `finops_gpu.py` (`INF-FIN-*`)
+   - `ts_js_ai.py` (`INF-TS-*`)
+   - `network_ai.py` (`INF-NET-*`)
+   - `supply_chain_taint.py` (`INF-SUP-*`)
    - `attack_chains.py` (`INF-CHN-*`)
 2. **Define metadata and logic:**
    - Unique `rule_id`, `title`, `severity`, `provider`, `target_types`, `compliance` (`owasp_llm` and `mitre_atlas`), `description`, and `remediation` (`steps` and `patch_snippet`).

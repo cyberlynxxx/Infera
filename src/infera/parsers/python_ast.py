@@ -9,6 +9,7 @@ from typing import Any
 
 from infera.models.resource import CloudProvider, FileLocation, ResourceNode, ResourceSource
 from infera.parsers.base import BaseParser, make_scope, to_posix_relpath
+from infera.parsers.taint import analyze_python_taint
 
 _AI_IMPORT_ROOTS = frozenset(
     {
@@ -538,6 +539,7 @@ class PythonASTParser(BaseParser):
 
         inspector = _PythonAIInspector()
         inspector.visit(tree)
+        taint_flows = analyze_python_taint(tree, rel_path)
 
         is_relevant = bool(
             inspector.frameworks
@@ -545,6 +547,7 @@ class PythonASTParser(BaseParser):
             or inspector.model_loaders
             or inspector.agent_tools
             or inspector.llm_exec_calls
+            or taint_flows
         )
         if not is_relevant:
             return []
@@ -613,6 +616,7 @@ class PythonASTParser(BaseParser):
             "llm_exec_calls": inspector.llm_exec_calls,
             "tls_bypasses": inspector.tls_bypasses,
             "plaintext_urls": inspector.plaintext_urls,
+            "taint_flows": taint_flows,
         }
         nodes.insert(
             0,

@@ -15,8 +15,8 @@ runner = CliRunner()
 def test_cli_version_and_rules() -> None:
     ver = runner.invoke(app, ["version"])
     assert ver.exit_code == 0
-    assert "3.0.0" in ver.output
-    assert "85 rules loaded" in ver.output
+    assert "4.0.0" in ver.output
+    assert "105 rules loaded" in ver.output
 
     rules_res = runner.invoke(app, ["rules"])
     assert rules_res.exit_code == 0
@@ -96,7 +96,7 @@ def test_cli_ci_smoke_sarif_counts_and_posix_paths(tmp_path: Path) -> None:
     assert builtin_res.exit_code == 1
     builtin_data = json.loads(builtin_sarif.read_text(encoding="utf-8"))
     assert builtin_data["version"] == "2.1.0"
-    assert len(builtin_data["runs"][0]["tool"]["driver"]["rules"]) == 85
+    assert len(builtin_data["runs"][0]["tool"]["driver"]["rules"]) == 105
     assert len(builtin_data["runs"][0]["results"]) > 0
 
     custom_res = runner.invoke(
@@ -115,7 +115,7 @@ def test_cli_ci_smoke_sarif_counts_and_posix_paths(tmp_path: Path) -> None:
     assert custom_res.exit_code == 1
     custom_data = json.loads(custom_sarif.read_text(encoding="utf-8"))
     assert custom_data["version"] == "2.1.0"
-    assert len(custom_data["runs"][0]["tool"]["driver"]["rules"]) == 88
+    assert len(custom_data["runs"][0]["tool"]["driver"]["rules"]) == 108
     assert len(custom_data["runs"][0]["results"]) > 0
 
     # Ensure POSIX separators in SARIF URIs across Windows and Linux.

@@ -12,12 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from infera.bom import generate_ai_bom
+from infera.bom import generate_ai_bom, generate_cyclonedx_vex
 from infera.compliance.frameworks import evaluate_compliance
 from infera.engine.autofix import run_autofix
 from infera.engine.runner import ScanResult, ScanRunner
 from infera.graph.simulator import simulate_remediation
 from infera.reporters.html_reporter import render_html_report
+from infera.reporters.pr_comment import render_pr_comment
 from infera.rules import build_default_registry
 
 
@@ -135,6 +136,22 @@ def _make_handler() -> type[BaseHTTPRequestHandler]:
                         self.server.target_paths,
                     )
                 self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if self.path == "/api/vex":
+                with self.server.lock:
+                    vex = generate_cyclonedx_vex(
+                        self.server.last_result,
+                        include_bom_components=True,
+                        target_paths=self.server.target_paths,
+                    )
+                self._send_json(HTTPStatus.OK, vex)
+                return
+
+            if self.path == "/api/pr-comment":
+                with self.server.lock:
+                    md = render_pr_comment(self.server.last_result)
+                self._send_json(HTTPStatus.OK, {"markdown": md})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

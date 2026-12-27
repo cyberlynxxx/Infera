@@ -13,9 +13,11 @@ from infera.parsers.github_actions import GitHubActionsParser
 from infera.parsers.helm import HelmParser
 from infera.parsers.iam_policy import IAMPolicyParser
 from infera.parsers.kubernetes import KubernetesParser
+from infera.parsers.model_supply_chain import ModelSupplyChainParser
 from infera.parsers.python_ast import PythonASTParser
 from infera.parsers.terraform import TerraformParser
 from infera.parsers.tfstate import TFStateParser
+from infera.parsers.ts_js_ast import TSJSParser
 
 
 def default_parsers(
@@ -35,6 +37,8 @@ def default_parsers(
         AgenticConfigParser(),
         IAMPolicyParser(),
         PythonASTParser(),
+        TSJSParser(),
+        ModelSupplyChainParser(),
     ]
 
 
@@ -48,8 +52,10 @@ __all__ = [
     "HelmParser",
     "IAMPolicyParser",
     "KubernetesParser",
+    "ModelSupplyChainParser",
     "PythonASTParser",
     "TFStateParser",
+    "TSJSParser",
     "TerraformParser",
     "default_parsers",
 ]

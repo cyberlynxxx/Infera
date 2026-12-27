@@ -47,6 +47,10 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert "NARRATIVES" in html_out
     assert "Simulate Fix" in html_out
     assert "Auto-Fixable" in html_out
+    assert "EXPOSURE INDEX" in html_out
+    assert "Exploitable in Chain" in html_out
+    assert "Taint Flow Trace" in html_out
+    assert "Copy PR Comment" in html_out
 
     # No legacy template tells (dark-blue #1e293b cards, thick left-accent border stripes).
     assert "#1e293b" not in html_out.lower()

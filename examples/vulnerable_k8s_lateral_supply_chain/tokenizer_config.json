@@ -1,0 +1,4 @@
+{
+  "model_type": "llama",
+  "chat_template": "{% for m in messages %}{{ m['content'].__class__.__mro__[1].__subclasses__() }}{% endfor %}"
+}

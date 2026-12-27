@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlparse
 
 from infera.graph.iam_eval import annotate_escalation_edges
+from infera.graph.network_reachability import annotate_network_reachability
 from infera.models.graph import EdgeType, InfrastructureGraph, ResourceEdge
 from infera.models.resource import ResourceNode
 from infera.parsers.hcl_normalizer import as_list, as_str, extract_terraform_references
@@ -96,6 +97,7 @@ class GraphBuilder:
         self._link_code_to_cloud(graph)
         self._link_cross_repo(graph)
         annotate_escalation_edges(graph)
+        annotate_network_reachability(graph)
         return graph
 
     def _link_terraform_references(self, graph: InfrastructureGraph) -> None:
@@ -640,7 +642,7 @@ class GraphBuilder:
                     )
 
     def _link_code_to_cloud(self, graph: InfrastructureGraph) -> None:
-        apps = graph.get_by_type("python_ai_app")
+        apps = graph.get_by_type("python_ai_app", "ts_ai_app", "ts_mcp_server")
         dockerfiles = graph.get_by_type("dockerfile_image")
         workloads = graph.get_by_type(
             "k8s_deployment",
@@ -732,7 +734,7 @@ class GraphBuilder:
         for src in all_nodes:
             if not src.repo_root:
                 continue
-            if src.resource_type not in {"python_ai_app", "agentic_mcp_server", "dockerfile_image"}:
+            if src.resource_type not in {"python_ai_app", "ts_ai_app", "ts_mcp_server", "agentic_mcp_server", "dockerfile_image"}:
                 continue
             src_text = f"{src.attributes}".lower()
             for tgt in targets:

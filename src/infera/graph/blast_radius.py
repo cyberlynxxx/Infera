@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections import deque
 
 from infera.graph.analyzer import is_ai_named, is_vector_db
@@ -27,9 +28,19 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "aws_s3_bucket",
         "google_storage_bucket",
         "aws_opensearchserverless_collection",
+        "aws_opensearch_domain",
+        "aws_db_instance",
+        "google_sql_database_instance",
+        "azurerm_postgresql_flexible_server",
         "terraform_state",
         "terraform_backend",
         "aws_bedrockagent_knowledge_base",
+        "k8s_clusterrole",
+        "k8s_role",
+        "agentic_mcp_server",
+        "ts_mcp_server",
+        "model_artifact_config",
+        "model_weight_artifact",
     }:
         return NodeRole.CROWN_JEWEL
     if is_vector_db(node) and rtype != "aws_opensearchserverless_security_policy":
@@ -49,7 +60,10 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "google_notebooks_instance",
         "azurerm_cognitive_account",
         "azurerm_search_service",
+        "aws_security_group",
     }:
+        return NodeRole.ENTRY_POINT
+    if rtype == "ts_ai_app" and node.attributes.get("client_secret_exposures"):
         return NodeRole.ENTRY_POINT
     if rtype == "docker_compose_service":
         ports = node.attributes.get("ports", [])
@@ -76,6 +90,10 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "python_agent_tool",
         "python_model_loader",
         "dockerfile_image",
+        "ts_ai_app",
+        "aws_instance",
+        "aws_launch_template",
+        "k8s_networkpolicy",
     }:
         return NodeRole.PIVOT
 
@@ -98,20 +116,27 @@ def _compute_downstream_crown_jewels(
     start_id: str,
     graph: InfrastructureGraph,
     roles: dict[str, NodeRole],
+    chain_adj: dict[str, set[str]] | None = None,
 ) -> int:
+    """Count transitively reachable crown jewels (or critical chain assets) from `start_id`."""
     visited: set[str] = {start_id}
     queue: deque[str] = deque([start_id])
     reached = 0
     while queue:
         cur = queue.popleft()
-        for edge in graph.outgoing(cur):
-            nxt = edge.target_id
+        neighbors = [e.target_id for e in graph.outgoing(cur)]
+        if chain_adj is not None:
+            neighbors.extend(chain_adj.get(cur, ()))
+        for nxt in neighbors:
             if nxt in visited:
                 continue
             visited.add(nxt)
             if roles.get(nxt) is NodeRole.CROWN_JEWEL:
                 reached += 1
             queue.append(nxt)
+    if reached == 0 and chain_adj and chain_adj.get(start_id):
+        # High-impact chokepoint on an active chain without a typed storage jewel still impacts downstream nodes.
+        reached = sum(1 for nid in visited if nid != start_id and roles.get(nid) in {NodeRole.PIVOT, NodeRole.CROWN_JEWEL})
     return reached
 
 
@@ -128,8 +153,18 @@ def analyze_blast_radius(
     }
     addr_to_node: dict[str, ResourceNode] = {n.address: n for n in graph.nodes.values()}
 
+    # Combine graph edges with directed attack-chain hops for transitive downstream impact.
+    chain_adj: dict[str, set[str]] = {}
+    for ch in chains:
+        resolved_ids = [
+            addr_to_node[a].id for a in ch.chain_nodes if a in addr_to_node
+        ]
+        for u, v in itertools.pairwise(resolved_ids):
+            if u != v:
+                chain_adj.setdefault(u, set()).add(v)
+
     downstream_impact: dict[str, int] = {
-        node_id: _compute_downstream_crown_jewels(node_id, graph, roles)
+        node_id: _compute_downstream_crown_jewels(node_id, graph, roles, chain_adj)
         for node_id in graph.nodes
     }
 

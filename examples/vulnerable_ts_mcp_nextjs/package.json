@@ -1,0 +1,10 @@
+{
+  "name": "example-ts-mcp-nextjs",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "openai": "^4.70.0",
+    "@modelcontextprotocol/sdk": ">=1.0.0",
+    "ai": "latest"
+  }
+}

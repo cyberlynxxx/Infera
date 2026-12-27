@@ -41,8 +41,17 @@ from infera.rules.mlops import (
     has_unpinned_model_or_image,
     has_unsafe_deserialization,
 )
+from infera.rules.network_ai import (
+    _eval_net_001,
+    _eval_net_002,
+    _eval_net_003,
+    _eval_net_004,
+    _eval_net_005,
+)
 from infera.rules.python_ai import _eval_app_001, _eval_app_002, _eval_app_003, _eval_app_004
 from infera.rules.registry import RuleRegistry
+from infera.rules.supply_chain_taint import _eval_sup_001, _eval_sup_003, _eval_sup_005
+from infera.rules.ts_js_ai import _eval_ts_001, _eval_ts_002, _eval_ts_004
 
 INF_CHN_001 = RuleMetadata(
     rule_id="INF-CHN-001",
@@ -1320,8 +1329,321 @@ def _eval_chn_015(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+INF_CHN_016 = RuleMetadata(
+    rule_id="INF-CHN-016",
+    title="Attack Chain: Tainted Prompt/Agent SSRF -> IMDSv1 Compute -> IAM Theft",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["python_ai_app", "aws_instance", "aws_launch_template"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0040"]),
+    description=(
+        "A Python AI application with an unsanitized SSRF taint flow (`INF-SUP-001`) shares a "
+        "stack with cloud compute allowing IMDSv1 (`INF-NET-004`), enabling prompt-driven theft "
+        "of IAM instance credentials."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Validate outbound URLs against an explicit host allowlist blocking `169.254.169.254`.",
+            "Enforce IMDSv2 (`metadata_options { http_tokens = \"required\" }`).",
+        ],
+        patch_snippet='metadata_options { http_tokens = "required" }',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_017 = RuleMetadata(
+    rule_id="INF-CHN-017",
+    title="Attack Chain: TS/JS Exposed Key or Unauth MCP Server -> Backend AI Pivot",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.TYPESCRIPT,
+    target_types=["ts_ai_app", "ts_mcp_server"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0012"]),
+    description=(
+        "A TypeScript/Next.js AI app exposing client credentials (`INF-TS-001`) or an "
+        "unauthenticated/shell-exec MCP server (`INF-TS-002`/`INF-TS-004`) creates a direct "
+        "pivot into backend AI, vector, or cloud infrastructure."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Remove browser-exposed keys and move LLM calls behind authenticated server endpoints.",
+            "Require auth on remote MCP HTTP/SSE servers and eliminate shell execution.",
+        ],
+        patch_snippet='app.use("/sse", requireBearerAuth);\napp.listen(3000, "127.0.0.1");',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_018 = RuleMetadata(
+    rule_id="INF-CHN-018",
+    title="Attack Chain: Public Pod in Open Namespace -> Lateral Movement -> Internal AI/Vector DB",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.KUBERNETES,
+    target_types=["k8s_deployment", "k8s_statefulset"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0040"]),
+    description=(
+        "A publicly exposed pod runs in a Kubernetes namespace lacking a default-deny ingress "
+        "`NetworkPolicy` (`INF-NET-002`), enabling lateral movement directly to internal Vector "
+        "DB, Ray, or Ollama workloads."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Deploy a namespace default-deny ingress `NetworkPolicy` and allowlist only required pod traffic.",
+        ],
+        patch_snippet="spec:\n  podSelector: {}\n  policyTypes: [Ingress]",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_019 = RuleMetadata(
+    rule_id="INF-CHN-019",
+    title="Attack Chain: Poisoned Chat Template / Pickle Weight -> RCE -> Unrestricted Egress",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["model_artifact_config", "model_weight_artifact", "python_model_loader"],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0010"]),
+    description=(
+        "A poisoned Jinja2 chat template (`INF-SUP-003`) or legacy pickle weight artifact "
+        "(`INF-SUP-005`) executes alongside unrestricted outbound egress (`INF-NET-003`), "
+        "allowing RCE payloads to exfiltrate secrets or model data."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Replace unsafe templates/pickle weights with sandboxed Jinja2 and `.safetensors`.",
+            "Apply default-deny egress `NetworkPolicy` or restricted SG egress rules.",
+        ],
+        patch_snippet='from safetensors.torch import load_file\n# + default-deny egress NetworkPolicy',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_020 = RuleMetadata(
+    rule_id="INF-CHN-020",
+    title="Attack Chain: Open Cloud Firewall/SG + Public RAG DB -> AI Data Exfiltration",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["aws_security_group", "aws_db_instance", "aws_opensearch_domain"],
+    compliance=ComplianceMapping(owasp_llm=["LLM08"], mitre_atlas=["AML.T0020"]),
+    description=(
+        "A cloud Security Group/Firewall exposing AI/DB ports to `0.0.0.0/0` (`INF-NET-001`) "
+        "combines with a publicly accessible managed RAG/Vector database (`INF-NET-005`), "
+        "allowing direct internet extraction or poisoning of AI data."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Remove `0.0.0.0/0` ingress rules on AI/DB ports.",
+            "Set `publicly_accessible = false` and restrict databases to private subnets.",
+        ],
+        patch_snippet='publicly_accessible = false\ncidr_blocks = ["10.0.0.0/16"]',
+    ),
+    is_chain_rule=True,
+)
+
+
+def _eval_chn_016(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    imds_hosts = [
+        n for n in graph.get_by_type("aws_instance", "aws_launch_template")
+        if _eval_net_004(n, graph)
+    ]
+    if not imds_hosts:
+        return []
+    for app in graph.get_by_type("python_ai_app"):
+        ssrf_hits = _eval_sup_001(app, graph)
+        if not ssrf_hits:
+            continue
+        scope = str(app.metadata.get("scope", "."))
+        host = next((h for h in imds_hosts if str(h.metadata.get("scope", ".")) == scope), None)
+        if host is None:
+            continue
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_016.rule_id,
+                title=INF_CHN_016.title,
+                severity=INF_CHN_016.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=app.id,
+                resource_address=app.address,
+                resource_type=app.resource_type,
+                location=ssrf_hits[0].location,
+                compliance=INF_CHN_016.compliance,
+                description=INF_CHN_016.description,
+                evidence=f"Tainted SSRF in {app.address} -> IMDSv1 host {host.address}",
+                remediation=INF_CHN_016.remediation,
+                chain_nodes=[app.address, host.address],
+                chain_edges=[f"{app.address} --ssrf_to_imds--> {host.address} (IMDSv1)"],
+                taint_trace=ssrf_hits[0].taint_trace,
+            )
+        )
+    return findings
+
+
+def _eval_chn_017(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for node in graph.get_by_type("ts_ai_app", "ts_mcp_server"):
+        ts1 = _eval_ts_001(node, graph)
+        ts2 = _eval_ts_002(node, graph)
+        ts4 = _eval_ts_004(node, graph)
+        if not (ts1 or ts2 or ts4):
+            continue
+        # Trigger when MCP server is unauth + exec, or TS app exposes key/exec in same scope as backend AI/MCP
+        scope = str(node.metadata.get("scope", "."))
+        peer = next(
+            (
+                other
+                for other in graph.nodes.values()
+                if other.id != node.id
+                and str(other.metadata.get("scope", ".")) == scope
+                and (
+                    other.resource_type in {"ts_mcp_server", "ts_ai_app", "agentic_mcp_server"}
+                    or is_vector_db(other)
+                    or other.resource_type.startswith(("aws_", "google_", "azurerm_", "k8s_"))
+                )
+            ),
+            None,
+        )
+        if (ts2 and ts4) or peer is not None:
+            reasons = [r.rule_id for r in [*ts1[:1], *ts2[:1], *ts4[:1]]]
+            chain_nodes = [node.address, peer.address] if peer is not None else [node.address]
+            edge_desc = (
+                f"{node.address} --ts_pivot ({','.join(reasons)})--> {peer.address}"
+                if peer is not None
+                else f"{node.address} --unauth_mcp_exec--> host"
+            )
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_017.rule_id,
+                    title=INF_CHN_017.title,
+                    severity=INF_CHN_017.severity,
+                    provider=CloudProvider.TYPESCRIPT,
+                    resource_id=node.id,
+                    resource_address=node.address,
+                    resource_type=node.resource_type,
+                    location=node.location,
+                    compliance=INF_CHN_017.compliance,
+                    description=INF_CHN_017.description,
+                    evidence=f"{node.address} ({', '.join(reasons)}) pivots to {peer.address if peer else 'host shell'}",
+                    remediation=INF_CHN_017.remediation,
+                    chain_nodes=chain_nodes,
+                    chain_edges=[edge_desc],
+                )
+            )
+    return findings
+
+
+def _eval_chn_018(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    seen: set[tuple[str, str]] = set()
+    for edge in graph.edges:
+        if edge.edge_type is not EdgeType.LATERAL_MOVEMENT:
+            continue
+        src = graph.nodes.get(edge.source_id)
+        tgt = graph.nodes.get(edge.target_id)
+        if src is None or tgt is None:
+            continue
+        if not _eval_net_002(tgt, graph):
+            continue
+        key = (src.id, tgt.id)
+        if key in seen:
+            continue
+        seen.add(key)
+        ns = str(tgt.metadata.get("namespace", "default"))
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_018.rule_id,
+                title=INF_CHN_018.title,
+                severity=INF_CHN_018.severity,
+                provider=CloudProvider.KUBERNETES,
+                resource_id=src.id,
+                resource_address=src.address,
+                resource_type=src.resource_type,
+                location=src.location,
+                compliance=INF_CHN_018.compliance,
+                description=INF_CHN_018.description,
+                evidence=f"Public {src.address} -> lateral movement in ns '{ns}' (no default-deny NetworkPolicy) -> {tgt.address}",
+                remediation=INF_CHN_018.remediation,
+                chain_nodes=[src.address, tgt.address],
+                chain_edges=[f"{src.address} --lateral_movement ({ns})--> {tgt.address}"],
+            )
+        )
+    return findings
+
+
+def _eval_chn_019(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    egress_open = [
+        n for n in graph.get_by_type("k8s_deployment", "k8s_statefulset", "aws_security_group", "aws_security_group_rule")
+        if _eval_net_003(n, graph)
+    ]
+    if not egress_open:
+        return []
+    artifacts = [
+        n for n in graph.get_by_type("model_artifact_config", "model_weight_artifact", "python_model_loader")
+        if _eval_sup_003(n, graph) or _eval_sup_005(n, graph)
+    ]
+    for art in artifacts:
+        scope = str(art.metadata.get("scope", "."))
+        eg = next((e for e in egress_open if str(e.metadata.get("scope", ".")) == scope), None)
+        if eg is None:
+            continue
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_019.rule_id,
+                title=INF_CHN_019.title,
+                severity=INF_CHN_019.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=art.id,
+                resource_address=art.address,
+                resource_type=art.resource_type,
+                location=art.location,
+                compliance=INF_CHN_019.compliance,
+                description=INF_CHN_019.description,
+                evidence=f"Unsafe model artifact {art.address} paired with unrestricted egress on {eg.address}",
+                remediation=INF_CHN_019.remediation,
+                chain_nodes=[art.address, eg.address],
+                chain_edges=[f"{art.address} --rce_exfil--> {eg.address} (unrestricted egress)"],
+            )
+        )
+    return findings
+
+
+def _eval_chn_020(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    open_sgs = [
+        n for n in graph.get_by_type("aws_security_group", "aws_security_group_rule", "google_compute_firewall", "azurerm_network_security_group")
+        if _eval_net_001(n, graph)
+    ]
+    pub_dbs = [
+        n for n in graph.get_by_type("aws_db_instance", "aws_opensearch_domain", "google_sql_database_instance", "azurerm_postgresql_flexible_server")
+        if _eval_net_005(n, graph)
+    ]
+    for sg in open_sgs:
+        scope = str(sg.metadata.get("scope", "."))
+        for db in pub_dbs:
+            if str(db.metadata.get("scope", ".")) != scope:
+                continue
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_020.rule_id,
+                    title=INF_CHN_020.title,
+                    severity=INF_CHN_020.severity,
+                    provider=db.provider,
+                    resource_id=sg.id,
+                    resource_address=sg.address,
+                    resource_type=sg.resource_type,
+                    location=sg.location,
+                    compliance=INF_CHN_020.compliance,
+                    description=INF_CHN_020.description,
+                    evidence=f"Open firewall {sg.address} (0.0.0.0/0 AI/DB ports) exposes public DB {db.address}",
+                    remediation=INF_CHN_020.remediation,
+                    chain_nodes=[sg.address, db.address],
+                    chain_edges=[f"{sg.address} --0.0.0.0/0_exposes--> {db.address}"],
+                )
+            )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-015)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-020)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
@@ -1337,3 +1659,8 @@ def register_attack_chain_rules(registry: RuleRegistry) -> None:
     registry.register_chain_rule(INF_CHN_013, _eval_chn_013)
     registry.register_chain_rule(INF_CHN_014, _eval_chn_014)
     registry.register_chain_rule(INF_CHN_015, _eval_chn_015)
+    registry.register_chain_rule(INF_CHN_016, _eval_chn_016)
+    registry.register_chain_rule(INF_CHN_017, _eval_chn_017)
+    registry.register_chain_rule(INF_CHN_018, _eval_chn_018)
+    registry.register_chain_rule(INF_CHN_019, _eval_chn_019)
+    registry.register_chain_rule(INF_CHN_020, _eval_chn_020)

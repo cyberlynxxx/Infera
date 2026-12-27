@@ -61,6 +61,8 @@ class EdgeType(StrEnum):
     ESCALATES_TO = "escalates_to"
     DEPLOYS_IMAGE = "deploys_image"
     PACKAGES_CODE = "packages_code"
+    LATERAL_MOVEMENT = "lateral_movement"
+    NETWORK_EXPOSES = "network_exposes"
 
 
 class KillChainPhase(BaseModel):

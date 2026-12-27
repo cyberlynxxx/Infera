@@ -41,16 +41,18 @@ jobs:
 
       - name: Dogfooding smoke checks
         run: |
-          infera version
+          infera version | grep -q "4.0.0"
+          infera version | grep -q "105 rules loaded"
           infera rules
           infera rules --list-packs
           infera rules --rules-dir examples/custom_rules
-          infera bom examples/ --format cyclonedx --output /tmp/ai-bom.json
+          infera bom examples/ --format cyclonedx --with-vex --output /tmp/ai-bom-vex.json
           infera simulate examples/ --top 2 --format json
           infera compliance examples/ --framework all --format terminal
           infera baseline create examples/ --output /tmp/infera-baseline.json
           infera scan examples/ --baseline /tmp/infera-baseline.json
           infera fix examples/vulnerable_aws_rag/ --dry-run
+          infera trend examples/ --commits 2 --format json
           set +e
           infera scan examples/ --pack zero-trust-agentic
           PACK_EXIT=$?
@@ -60,37 +62,55 @@ jobs:
           BUILTIN_EXIT=$?
           infera scan examples/ --rules-dir examples/custom_rules --format sarif --output /tmp/infera-custom.sarif
           CUSTOM_EXIT=$?
+          infera scan examples/ --format vex --output /tmp/infera-vex.json
+          VEX_EXIT=$?
+          infera scan examples/ --format json --output /tmp/infera-scan.json
+          JSON_EXIT=$?
+          infera scan examples/ --format pr-comment --output /tmp/infera-pr.md
+          PR_EXIT=$?
           infera scan examples/ --format html --output /tmp/infera-report.html
           HTML_EXIT=$?
           set -e
-          if [ "$PACK_EXIT" -ne 1 ] || [ "$MULTI_EXIT" -ne 1 ] || [ "$BUILTIN_EXIT" -ne 1 ] || [ "$CUSTOM_EXIT" -ne 1 ] || [ "$HTML_EXIT" -ne 1 ]; then
-            echo "Expected exit 1 on vulnerable examples (pack=$PACK_EXIT multi=$MULTI_EXIT builtin=$BUILTIN_EXIT custom=$CUSTOM_EXIT html=$HTML_EXIT)"
+          if [ "$PACK_EXIT" -ne 1 ] || [ "$MULTI_EXIT" -ne 1 ] || [ "$BUILTIN_EXIT" -ne 1 ] || [ "$CUSTOM_EXIT" -ne 1 ] || [ "$VEX_EXIT" -ne 1 ] || [ "$JSON_EXIT" -ne 1 ] || [ "$PR_EXIT" -ne 1 ] || [ "$HTML_EXIT" -ne 1 ]; then
+            echo "Expected exit 1 on vulnerable examples (pack=$PACK_EXIT multi=$MULTI_EXIT builtin=$BUILTIN_EXIT custom=$CUSTOM_EXIT vex=$VEX_EXIT json=$JSON_EXIT pr=$PR_EXIT html=$HTML_EXIT)"
             exit 1
           fi
-          test -s /tmp/ai-bom.json
+          infera diff-scans /tmp/infera-scan.json /tmp/infera-scan.json --format json
+          test -s /tmp/ai-bom-vex.json
           test -s /tmp/infera-builtin.sarif
           test -s /tmp/infera-custom.sarif
+          test -s /tmp/infera-vex.json
+          test -s /tmp/infera-pr.md
           test -s /tmp/infera-report.html
           python - <<'PY'
           import json, re
-          bom = json.load(open("/tmp/ai-bom.json", encoding="utf-8"))
+          bom = json.load(open("/tmp/ai-bom-vex.json", encoding="utf-8"))
           assert bom["bomFormat"] == "CycloneDX"
           assert bom["specVersion"] == "1.6"
           assert len(bom["components"]) > 0
+          assert len(bom["vulnerabilities"]) > 0
+
+          vex = json.load(open("/tmp/infera-vex.json", encoding="utf-8"))
+          assert vex["bomFormat"] == "CycloneDX"
+          assert vex["specVersion"] == "1.6"
+          assert len(vex["vulnerabilities"]) > 0
 
           builtin = json.load(open("/tmp/infera-builtin.sarif", encoding="utf-8"))
           assert builtin["version"] == "2.1.0"
-          assert len(builtin["runs"][0]["tool"]["driver"]["rules"]) == 85
+          assert len(builtin["runs"][0]["tool"]["driver"]["rules"]) == 105
           assert len(builtin["runs"][0]["results"]) > 0
 
           custom = json.load(open("/tmp/infera-custom.sarif", encoding="utf-8"))
           assert custom["version"] == "2.1.0"
-          assert len(custom["runs"][0]["tool"]["driver"]["rules"]) == 88
+          assert len(custom["runs"][0]["tool"]["driver"]["rules"]) == 108
           assert len(custom["runs"][0]["results"]) > 0
 
           html_doc = open("/tmp/infera-report.html", encoding="utf-8").read()
           assert "AI-BOM" in html_doc
+          assert "EXPOSURE INDEX" in html_doc
+          assert "Exploitable in Chain" in html_doc
+          assert "Taint Flow Trace" in html_doc or "Copy PR Comment" in html_doc
           assert not re.search(r"<(?:script[^>]+src|link[^>]+href)=[\"']https?://", html_doc, re.I)
           assert "@import url(" not in html_doc.lower()
-          print("Verified v3.0.0: BOM 1.6, SARIF 2.1.0 (85 built-in, 88 custom), and offline HTML")
+          print("Verified v4.0.0: BOM+VEX 1.6, SARIF 2.1.0 (105 built-in, 108 custom), PR comment, and offline HTML")
           PY

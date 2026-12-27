@@ -19,6 +19,7 @@ class CloudProvider(StrEnum):
     CICD = "cicd"
     AGENTIC = "agentic"
     PYTHON = "python"
+    TYPESCRIPT = "typescript"
     MULTI = "multi"
 
 
@@ -37,6 +38,8 @@ class ResourceSource(StrEnum):
     AGENTIC = "agentic"
     PYTHON_AST = "python_ast"
     DOCKERFILE = "dockerfile"
+    TS_JS = "ts_js"
+    MODEL_ARTIFACT = "model_artifact"
 
 
 class FileLocation(BaseModel):

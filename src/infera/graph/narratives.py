@@ -72,6 +72,26 @@ _BLUE_TEAM_CHECKS: dict[str, list[str]] = {
         "Verify gateway RPM/TPM/budget caps and Ingress rate-limit annotations.",
         "Check HPA upper bounds: `kubectl get hpa -n <namespace>` and GPU billing alerts.",
     ],
+    "INF-CHN-016": [
+        "Confirm EC2 metadata service requires IMDSv2: `aws ec2 describe-instances --query 'Reservations[].Instances[].MetadataOptions.HttpTokens'`.",
+        "Verify outbound URL allowlist blocks `169.254.169.254` and RFC1918 CIDRs.",
+    ],
+    "INF-CHN-017": [
+        "Inspect compiled client bundles for `NEXT_PUBLIC_`/`VITE_` AI secrets and disable `dangerouslyAllowBrowser`.",
+        "Verify remote TS/JS MCP endpoints enforce auth middleware and do not invoke `child_process.exec`.",
+    ],
+    "INF-CHN-018": [
+        "Check namespace NetworkPolicies: `kubectl get networkpolicy -n <namespace>`.",
+        "Verify exposed pods cannot reach internal Vector DB/Ray/Ollama ports directly.",
+    ],
+    "INF-CHN-019": [
+        "Audit tokenizer `chat_template` values and convert legacy `.pt`/`.pkl` weights to `.safetensors`.",
+        "Verify outbound egress restrictions prevent arbitrary callback connections from inference pods.",
+    ],
+    "INF-CHN-020": [
+        "Inspect cloud SG/Firewall/NSG rules for `0.0.0.0/0` on AI/DB ports.",
+        "Verify managed RAG/Vector databases disable public accessibility and use private endpoints.",
+    ],
 }
 
 _PHASE_TEMPLATES = (

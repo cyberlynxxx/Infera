@@ -70,6 +70,13 @@ resource "aws_s3_bucket" "rag" {
         assert report["ai_bom"]["specVersion"] == "1.6"
         assert report["blast_radius"]["score"] > 0
 
+        # GET /api/vex and /api/pr-comment succeed
+        vex = json.loads(urllib.request.urlopen(f"{base}/api/vex").read().decode("utf-8"))
+        assert vex["specVersion"] == "1.6"
+        assert len(vex["vulnerabilities"]) > 0
+        pr_json = json.loads(urllib.request.urlopen(f"{base}/api/pr-comment").read().decode("utf-8"))
+        assert "## Infera Security Review" in pr_json["markdown"]
+
         # POST without CSRF token must return 403
         bad_req = urllib.request.Request(
             f"{base}/api/rescan",

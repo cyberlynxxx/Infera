@@ -8,12 +8,13 @@ import math
 from typing import Any
 
 from infera import __version__
-from infera.bom import generate_ai_bom
+from infera.bom import classify_vex_state, generate_ai_bom
 from infera.compliance.frameworks import evaluate_compliance, get_rule_frameworks
 from infera.engine.autofix import _TF_FIX_SPECS, _YAML_FIX_SPECS
 from infera.engine.runner import ScanResult
 from infera.models.finding import Severity
 from infera.models.graph import NodeRole
+from infera.reporters.pr_comment import render_pr_comment
 from infera.rules import build_default_registry
 
 _AUTOFIX_RULE_IDS: frozenset[str] = frozenset(_TF_FIX_SPECS.keys()) | frozenset(
@@ -228,6 +229,12 @@ def render_html_report(
         if extra.get("iso42001"):
             fws.append("iso42001")
 
+        vex_state, _vex_just, vex_detail = classify_vex_state(f, result)
+        vex_label = (
+            "Exploitable in Chain"
+            if vex_state == "exploitable"
+            else ("Not Affected" if vex_state == "not_affected" else "Isolated")
+        )
         all_findings_data.append(
             {
                 "ruleId": f.rule_id,
@@ -248,6 +255,10 @@ def render_html_report(
                 "steps": f.remediation.steps,
                 "patch": f.remediation.patch_snippet,
                 "chainNodes": f.chain_nodes,
+                "taintTrace": f.taint_trace,
+                "vexState": vex_state,
+                "vexLabel": vex_label,
+                "vexDetail": vex_detail,
                 "status": (
                     "suppressed"
                     if f.suppressed
@@ -274,6 +285,7 @@ def render_html_report(
     safe_compliance = _safe_json(compliance_data)
     safe_narratives = _safe_json(narratives_data)
     safe_bom = _safe_json(bom)
+    safe_pr_md = _safe_json(render_pr_comment(result))
 
     target_esc = html.escape(result.target_path)
     version_esc = html.escape(__version__)
@@ -741,6 +753,7 @@ def render_html_report(
 
   <div class="topbar-right">
     <span class="meta-strip mono tabular">{result.rule_count} rules &middot; offline &middot; {result.elapsed_ms} ms</span>
+    <button class="icon-btn" id="copy-pr-btn" title="Copy Markdown PR comment">Copy PR Comment</button>
     {rescan_btn}
     <button class="icon-btn square" id="theme-toggle" title="Toggle appearance" aria-label="Toggle light and dark theme">
       <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -784,8 +797,8 @@ def render_html_report(
             {ticks_svg}
             <path d="M 49.4 143 A 70 70 0 1 1 170.6 143" class="gauge-track" />
             <path id="gauge-arc" d="M 49.4 143 A 70 70 0 1 1 170.6 143" class="gauge-arc {gauge_cls}" stroke-dasharray="{arc_filled} {arc_len}" />
-            <text id="gauge-score-text" x="110" y="108" text-anchor="middle" class="gauge-score tabular">{br.score}</text>
-            <text x="110" y="129" text-anchor="middle" class="gauge-denom tabular">of 100 exposure index</text>
+            <text id="gauge-score-text" x="110" y="106" text-anchor="middle" class="gauge-score tabular">{br.score}</text>
+            <text x="110" y="134" text-anchor="middle" class="gauge-denom mono" font-size="10.5" letter-spacing="0.06em">EXPOSURE INDEX</text>
           </svg>
         </div>
         <div class="mini-stats">
@@ -984,6 +997,7 @@ const CHOKEPOINTS = {safe_chokepoints};
 const COMPLIANCE = {safe_compliance};
 const NARRATIVES = {safe_narratives};
 const AI_BOM = {safe_bom};
+const PR_COMMENT_MD = {safe_pr_md};
 const SVG_BASE_W = {svg_w};
 const SVG_BASE_H = {svg_h};
 const BASE_SCORE = {br.score};
@@ -1039,6 +1053,14 @@ function initTheme() {{
     applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
   }});
   document.getElementById("print-btn").addEventListener("click", () => window.print());
+  const copyPrBtn = document.getElementById("copy-pr-btn");
+  if (copyPrBtn) {{
+    copyPrBtn.addEventListener("click", () => {{
+      const done = () => {{ copyPrBtn.textContent = "Copied"; setTimeout(() => {{ copyPrBtn.textContent = "Copy PR Comment"; }}, 1400); }};
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(PR_COMMENT_MD).then(done).catch(() => done());
+      else done();
+    }});
+  }}
   const rescanBtn = document.getElementById("rescan-btn");
   if (rescanBtn) {{
     rescanBtn.addEventListener("click", async () => {{
@@ -1426,6 +1448,9 @@ function renderFindings() {{
       ...f.iso42001.map(x => `<span class="pill pill-neutral mono">ISO ${{esc(x)}}</span>`)
     ].join("");
     const shortTag = f.owasp[0] || f.atlas[0] || "";
+    const vexCls = f.vexState === "exploitable" ? "pill-crit" : (f.vexState === "not_affected" ? "pill-ok" : "pill-neutral");
+    const taintBlock = (f.taintTrace && f.taintTrace.length)
+      ? `<div style="margin-top:10px"><div class="card-label" style="margin-bottom:4px">Taint Flow Trace</div>${{f.taintTrace.map(st => `<div class="phase-item mono">${{esc(st)}}</div>`).join("")}}</div>` : "";
     const wbBtns = (WORKBENCH_MODE && f.autoFixable)
       ? `<div style="margin-top:8px;display:flex;gap:8px"><button type="button" class="link-btn" onclick="previewFix('${{esc(f.ruleId)}}')">Preview Diff</button></div>` : "";
     return `
@@ -1438,6 +1463,7 @@ function renderFindings() {{
             <div class="finding-sub"><span class="mono">${{esc(f.resource)}}</span><span>&middot;</span><span class="mono">${{esc(f.location)}}</span></div>
           </div>
           <div class="finding-badges">
+            <span class="pill ${{vexCls}}">${{esc(f.vexLabel)}}</span>
             ${{f.autoFixable ? '<span class="pill pill-ok">Auto-Fixable</span>' : ''}}
             <span class="pill pill-neutral">${{esc(f.provider.toUpperCase())}}</span>
             ${{shortTag ? `<span class="pill pill-neutral mono">${{esc(shortTag)}}</span>` : ''}}
@@ -1447,7 +1473,7 @@ function renderFindings() {{
         </button>
         <div class="finding-body">
           <div class="finding-grid">
-            <div><div class="card-label" style="margin-bottom:6px">Analysis</div><p class="finding-desc">${{esc(f.description)}}</p><div class="finding-evidence mono">${{esc(f.evidence)}}</div><div class="finding-tags">${{fwTags}}</div></div>
+            <div><div class="card-label" style="margin-bottom:6px">Analysis</div><p class="finding-desc">${{esc(f.description)}}</p><div class="finding-evidence mono">${{esc(f.evidence)}}</div>${{taintBlock}}<div class="finding-tags">${{fwTags}}</div></div>
             <div>
               <div class="card-label">Remediation</div>
               <ul class="steps-list">${{f.steps.map(s => `<li>${{esc(s)}}</li>`).join("")}}</ul>

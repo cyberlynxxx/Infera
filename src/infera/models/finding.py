@@ -98,3 +98,4 @@ class Finding(BaseModel):
     fingerprint: str = ""
     chain_nodes: list[str] = Field(default_factory=list)
     chain_edges: list[str] = Field(default_factory=list)
+    taint_trace: list[str] = Field(default_factory=list)
