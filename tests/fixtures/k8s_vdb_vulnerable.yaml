@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-inference
+  namespace: ai-prod
+spec:
+  template:
+    metadata:
+      labels:
+        app: vllm
+    spec:
+      hostNetwork: true
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.5.0
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          env:
+            - name: OPENAI_API_KEY
+              value: "sk-test-fake00000000000000000000"
+            - name: HF_TOKEN
+              value: "hf_FakeTestToken000000000000000000"
+            - name: QDRANT_URL
+              value: "http://qdrant-svc:6333"
+          ports:
+            - containerPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-svc
+  namespace: ai-prod
+spec:
+  type: LoadBalancer
+  selector:
+    app: vllm
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vllm-ingress
+  namespace: ai-prod
+spec:
+  rules:
+    - host: llm.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vllm-svc
+                port:
+                  number: 8000

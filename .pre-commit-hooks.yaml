@@ -1,0 +1,11 @@
+repos:
+  - repo: local
+    hooks:
+      - id: infera-scan
+        name: Infera Cloud & AI Security Scan
+        entry: infera scan
+        language: python
+        pass_filenames: false
+        args: [".", "--fail-on", "high"]
+        types_or: [yaml, json]
+        additional_dependencies: ["infera-sec"]

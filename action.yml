@@ -1,0 +1,71 @@
+# Composite GitHub Action for https://github.com/cyberlynxxx/infera
+name: "Infera AI Infrastructure Security Scanner"
+description: "Offline deterministic static security scanner for Cloud AI & LLM infrastructure with SARIF 2.1.0 output."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory or file path to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail threshold severity (low, medium, high, critical, none)"
+    required: false
+    default: "high"
+  severity:
+    description: "Minimum severity to report (low, medium, high, critical)"
+    required: false
+    default: "low"
+  config:
+    description: "Optional path to .infera.yml"
+    required: false
+    default: ""
+  sarif-file:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "infera.sarif"
+  upload-sarif:
+    description: "Upload SARIF report to GitHub Code Scanning"
+    required: false
+    default: "true"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF report"
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install Infera
+      shell: bash
+      run: pip install --upgrade infera-sec
+
+    - name: Run Infera Scan
+      shell: bash
+      id: infera-scan
+      continue-on-error: true
+      run: |
+        ARGS=("${{ inputs.path }}" "--format" "sarif" "--output" "${{ inputs.sarif-file }}" "--severity" "${{ inputs.severity }}" "--fail-on" "${{ inputs.fail-on }}")
+        if [ -n "${{ inputs.config }}" ]; then
+          ARGS+=("--config" "${{ inputs.config }}")
+        fi
+        infera scan "${ARGS[@]}"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+
+    - name: Enforce Scan Exit Status
+      if: ${{ steps.infera-scan.outcome == 'failure' }}
+      shell: bash
+      run: exit 1
