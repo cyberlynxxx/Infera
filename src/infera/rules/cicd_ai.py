@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from infera.graph.analyzer import find_hardcoded_secrets
+from infera.graph.analyzer import _is_env_var_reference, _is_placeholder, find_hardcoded_secrets
 from infera.models.finding import (
     ComplianceMapping,
     Finding,
@@ -282,14 +282,18 @@ def _eval_cicd_004(node: ResourceNode, graph: InfrastructureGraph) -> list[Findi
     if isinstance(perms, str) and perms.strip().lower() == "write-all":
         issues.append("workflow sets permissions: write-all")
 
+    def _is_plaintext_secret_env(k: Any, v: Any) -> bool:
+        val_s = str(v).strip()
+        if not any(tok in str(k).upper() for tok in _AI_SECRET_KEY_TOKENS):
+            return False
+        if "${{" in val_s or len(val_s) < 8:
+            return False
+        return not (_is_env_var_reference(val_s) or _is_placeholder(val_s))
+
     wf_env = node.attributes.get("env", {})
     if isinstance(wf_env, dict):
         for k, v in wf_env.items():
-            if (
-                any(tok in str(k).upper() for tok in _AI_SECRET_KEY_TOKENS)
-                and "${{" not in str(v)
-                and len(str(v).strip()) >= 8
-            ):
+            if _is_plaintext_secret_env(k, v):
                 issues.append(f"plaintext secret in workflow env {k}")
 
     for job in as_list(node.attributes.get("jobs")):
@@ -301,11 +305,7 @@ def _eval_cicd_004(node: ResourceNode, graph: InfrastructureGraph) -> list[Findi
         jenv = job.get("env", {})
         if isinstance(jenv, dict):
             for k, v in jenv.items():
-                if (
-                    any(tok in str(k).upper() for tok in _AI_SECRET_KEY_TOKENS)
-                    and "${{" not in str(v)
-                    and len(str(v).strip()) >= 8
-                ):
+                if _is_plaintext_secret_env(k, v):
                     issues.append(f"plaintext secret in job '{job.get('id')}' env {k}")
         for step in as_list(job.get("steps")):
             if not isinstance(step, dict):
@@ -316,11 +316,7 @@ def _eval_cicd_004(node: ResourceNode, graph: InfrastructureGraph) -> list[Findi
             senv = step.get("env", {})
             if isinstance(senv, dict):
                 for k, v in senv.items():
-                    if (
-                        any(tok in str(k).upper() for tok in _AI_SECRET_KEY_TOKENS)
-                        and "${{" not in str(v)
-                        and len(str(v).strip()) >= 8
-                    ):
+                    if _is_plaintext_secret_env(k, v):
                         issues.append(f"plaintext secret in step env {k}")
 
     # Also detect high-confidence token prefixes via shared helper.

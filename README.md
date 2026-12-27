@@ -35,7 +35,7 @@ It runs fully offline. No cloud credentials, no network calls, no `terraform` or
   <img alt="infera scan examples/ terminal output" src="docs/demo.svg" width="100%">
 </p>
 
-On the bundled `examples/` directory (36 files, 88 resources, 74 edges) a scan takes about a second and reports 180 active findings, 39 attack-chain instances covering all 20 chain types, and a Blast Radius score of 100/100.
+On the bundled `examples/` directory (36 files, 87 resources, 72 edges) a scan takes about a second and reports 179 active findings, 39 attack-chain instances covering all 20 chain types, and a Blast Radius score of 100/100.
 
 ## Quickstart
 
@@ -115,9 +115,9 @@ The Chokepoint table counts, per node, how many distinct chains pass through it.
 ```text
 +--------------------------------------------------------------------------------------------------------+
 | Infera Offline Cloud & AI Security Platform                                                            |
-| Files: 36 | Resources: 88 | Edges: 74 | Rules: 105 | Elapsed: 933 ms                                   |
-| Blast Radius Score: 100/100 (Grade F) | Entry Points: 17 | Pivots: 28 | Crown Jewels: 24               |
-| Active: 180 (CRITICAL: 95, HIGH: 63, MEDIUM: 22, LOW: 0)                                               |
+| Files: 36 | Resources: 87 | Edges: 72 | Rules: 105 | Elapsed: 1084 ms                                  |
+| Blast Radius Score: 100/100 (Grade F) | Entry Points: 17 | Pivots: 27 | Crown Jewels: 24               |
+| Active: 179 (CRITICAL: 94, HIGH: 63, MEDIUM: 22, LOW: 0)                                               |
 | Suppressed: 0 | Baselined: 0 | Attack chains: 39                                                       |
 +--------------------------------------------------------------------------------------------------------+
                                   Top Chokepoints (Remediation ROI)
@@ -144,7 +144,7 @@ infera simulate examples/ --fix aws_iam_role.c2c_esc_role --fix INF-K8S-001
 infera simulate examples/ --top 2 --format json
 ```
 
-On `examples/`, fixing the top two chokepoints takes the chain count from 39 to 30, active findings from 180 to 166, and protects 2 crown jewels. The score stays at 100 because the bundled examples are deliberately saturated.
+On `examples/`, fixing the top two chokepoints takes the chain count from 39 to 30, active findings from 179 to 165, and protects 2 crown jewels. The score stays at 100 because the bundled examples are deliberately saturated.
 
 ### Compliance mapping and safe auto-fix
 

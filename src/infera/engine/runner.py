@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -99,15 +100,17 @@ def _discover_files(target: Path, exclude_patterns: list[str]) -> list[Path]:
         return [target]
 
     discovered: list[Path] = []
-    for path in sorted(target.rglob("*")):
-        if not path.is_file():
+    target_str = str(target)
+    for dirpath, dirnames, filenames in os.walk(target_str):
+        dirnames[:] = sorted(d for d in dirnames if d not in _DEFAULT_IGNORE_DIRS)
+        if not filenames:
             continue
-        if any(part in _DEFAULT_IGNORE_DIRS for part in path.relative_to(target).parts):
-            continue
-        rel = to_posix_relpath(path, target)
-        if _is_excluded(rel, exclude_patterns):
-            continue
-        discovered.append(path)
+        rel_dir = os.path.relpath(dirpath, target_str).replace("\\", "/")
+        for fname in sorted(filenames):
+            rel = fname if rel_dir == "." else f"{rel_dir}/{fname}"
+            if exclude_patterns and _is_excluded(rel, exclude_patterns):
+                continue
+            discovered.append(Path(dirpath) / fname)
     return discovered
 
 

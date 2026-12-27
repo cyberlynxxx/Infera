@@ -38,9 +38,12 @@ _CLIENT_ENV_SECRET_RE = re.compile(
     r"""\b((?:NEXT_PUBLIC|VITE|REACT_APP)_[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|OPENAI|ANTHROPIC|GEMINI)[A-Z0-9_]*)\b"""
 )
 _EXEC_CALL_RE = re.compile(
-    r"""\b(?:child_process\.)?(execSync|exec|spawn|spawnSync)\s*\(([^;\n]*)\)"""
+    r"""(?<![.\w$])(child_process\.)?(execSync|exec|spawn|spawnSync)\s*\(([^;\n]*)\)"""
 )
-_EVAL_CALL_RE = re.compile(r"""\b(eval|new\s+Function)\s*\(([^;\n]*)\)""")
+_CHILD_PROC_IMPORT_RE = re.compile(
+    r"""(?:node:)?child_process"""
+)
+_EVAL_CALL_RE = re.compile(r"""(?<![.\w$])(eval|new\s+Function)\s*\(([^;\n]*)\)""")
 _UNSAFE_DOM_RE = re.compile(r"""dangerouslySetInnerHTML|\.innerHTML\s*=""")
 _SQL_TEMPLATE_RE = re.compile(r"""`[^`]*(?:SELECT|INSERT|UPDATE|DELETE)\b[^`]*\$\{[^}]+\}[^`]*`""", re.I)
 _URL_RE = re.compile(r"""https?://[A-Za-z0-9._:-]+(?:/[^\s'"`)]*)?""")
@@ -160,6 +163,8 @@ class TSJSParser(BaseParser):
         )
         listens_public = bool(re.search(r"""\.listen\s*\([^)]*(?:['"]0\.0\.0\.0['"]|,\s*\)|^\s*\d+\s*\))""", cleaned))
 
+        has_child_process = bool(_CHILD_PROC_IMPORT_RE.search(cleaned))
+
         for idx, line in enumerate(lines, start=1):
             for mm in _MODEL_RE.finditer(line):
                 mv = mm.group(1) or mm.group(2)
@@ -182,7 +187,9 @@ class TSJSParser(BaseParser):
                     )
 
             for em in _EXEC_CALL_RE.finditer(line):
-                fn, args = em.group(1), em.group(2)
+                prefix, fn, args = em.group(1), em.group(2), em.group(3)
+                if not prefix and not has_child_process:
+                    continue
                 if fn in {"spawn", "spawnSync"} and "shell" not in args:
                     continue
                 if any(tok in args for tok in ("${", "+", "req.", "args.", "input", "cmd", "command", "params", "query", "prompt")):

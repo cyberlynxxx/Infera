@@ -40,14 +40,44 @@ def _find_key_line(text: str, key: str) -> int:
     return 1
 
 
+_GATEWAY_YAML_KEYS = frozenset(
+    {
+        "model_list",
+        "litellm_settings",
+        "router_settings",
+        "general_settings",
+        "gateway",
+        "tools",
+        "mcp_servers",
+        "api_base",
+        "rate_limit",
+        "rpm_limit",
+        "tpm_limit",
+        "max_budget",
+    }
+)
+
+
+def _is_gateway_doc(file_name: str, doc: dict[object, object]) -> bool:
+    """Return True if a YAML dict is an AI gateway/config manifest (not CrewAI personas)."""
+    if not file_name.lower().startswith("agents"):
+        return True
+    keys = {str(k).lower() for k in doc}
+    return bool(keys & _GATEWAY_YAML_KEYS)
+
+
 class AgenticConfigParser(BaseParser):
     """Parses MCP server configs, LiteLLM/OpenWebUI/Dify gateways, and agent tool manifests."""
 
     def can_parse(self, path: Path) -> bool:
+        name = path.name
+        is_mcp = _is_mcp_json_name(name)
+        is_yaml = _is_agentic_yaml_name(name)
+        if not is_mcp and not is_yaml:
+            return False
         if not path.is_file():
             return False
-        name = path.name
-        if _is_mcp_json_name(name):
+        if is_mcp:
             try:
                 data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
             except (OSError, json.JSONDecodeError):
@@ -56,15 +86,13 @@ class AgenticConfigParser(BaseParser):
                 isinstance(data.get("mcpServers"), dict)
                 or isinstance(data.get("servers"), dict)
             )
-        if _is_agentic_yaml_name(name):
-            try:
-                docs = load_yaml_documents_with_lines(
-                    path.read_text(encoding="utf-8", errors="ignore")
-                )
-            except Exception:
-                return False
-            return any(isinstance(doc, dict) for doc, _, _, _ in docs)
-        return False
+        try:
+            docs = load_yaml_documents_with_lines(
+                path.read_text(encoding="utf-8", errors="ignore")
+            )
+        except Exception:
+            return False
+        return any(isinstance(doc, dict) and _is_gateway_doc(name, doc) for doc, _, _, _ in docs)
 
     def parse(
         self,

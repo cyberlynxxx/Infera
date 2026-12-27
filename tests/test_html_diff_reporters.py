@@ -29,14 +29,21 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert "@media print" in html_out
     assert "segmented" in html_out
 
-    # 3-lane swimlane layout, cubic Bezier edges, zoom/pan controls, and inspector drawer.
+    # 3-lane swimlane layout, cubic Bezier edges, deep-zoom/pan controls, and inspector drawer.
     assert "Entry Points" in html_out
     assert "Pivots & Chokepoints" in html_out
     assert "Crown Jewels" in html_out
     assert "C ${cx1} ${cy1}" in html_out
+    assert 'id="attack-graph" width="100%" height="100%"' in html_out
+    assert "viewBox=" not in html_out.split('id="attack-graph"')[1].split(">")[0]
+    assert "MAX_ZOOM = 12.0" in html_out
     assert "g-zoom-in" in html_out
     assert "g-zoom-out" in html_out
+    assert "g-zoom-pct" in html_out
+    assert "g-zoom-100" in html_out
+    assert "g-focus-top" in html_out
     assert "g-fit" in html_out
+    assert "Top Chains" in html_out
     assert "node-inspector" in html_out
 
     # Chokepoint ROI table, Compliance matrix, AI-BOM tab, Narratives, What-If simulation.

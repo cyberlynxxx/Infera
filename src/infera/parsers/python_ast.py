@@ -114,6 +114,7 @@ _PLACEHOLDER_MARKERS = (
 )
 
 _LOCAL_HOST_TOKENS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+_RFC2606_EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net")
 _AI_HTTP_KEYWORDS = (
     "openai",
     "anthropic",
@@ -189,7 +190,12 @@ def _is_non_local_http_url(val: str) -> bool:
         return False
     after = low[len("http://") :]
     host_part = after.split("/", 1)[0].split(":", 1)[0]
-    return bool(host_part) and host_part not in _LOCAL_HOST_TOKENS
+    if not host_part or host_part in _LOCAL_HOST_TOKENS:
+        return False
+    return not any(
+        host_part == dom or host_part.endswith(f".{dom}")
+        for dom in _RFC2606_EXAMPLE_DOMAINS
+    )
 
 
 def _is_tool_decorator(dec: ast.AST) -> bool:
@@ -582,8 +588,21 @@ class PythonASTParser(BaseParser):
                 )
             )
 
-        # Emit python_agent_tool nodes
-        for idx, tool in enumerate(inspector.agent_tools, start=1):
+        # Emit python_agent_tool nodes (deduplicate import when instantiated in same file)
+        instantiated_tool_names = {
+            str(t["name"])
+            for t in inspector.agent_tools
+            if t.get("kind") == "dangerous_tool_instance"
+        }
+        deduped_tools = [
+            t
+            for t in inspector.agent_tools
+            if not (
+                t.get("kind") == "dangerous_tool_import"
+                and str(t["name"]) in instantiated_tool_names
+            )
+        ]
+        for idx, tool in enumerate(deduped_tools, start=1):
             t_addr = f"python_agent_tool.{path.stem}_{tool['name']}_{idx}"
             t_id = f"{scope}::{t_addr}"
             refs.append(t_addr)

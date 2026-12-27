@@ -79,6 +79,30 @@ class TerraformResolver:
     def __init__(self, var_files: list[Path] | None = None) -> None:
         self.var_files = list(var_files) if var_files else []
         self._cache: dict[Path, TerraformContext] = {}
+        self._hcl_cache: dict[Path, tuple[int, dict[str, Any] | None]] = {}
+
+    def parse_hcl_cached(self, path: Path, content: str | None = None) -> dict[str, Any] | None:
+        """Parse an HCL2 file once per (resolved_path, mtime_ns) and cache the raw dict."""
+        resolved = path.resolve()
+        try:
+            mtime_ns = resolved.stat().st_mtime_ns
+        except OSError:
+            return None
+        cached = self._hcl_cache.get(resolved)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+        if content is None:
+            try:
+                content = resolved.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                return None
+        try:
+            parsed = hcl2.loads(content)
+            result = parsed if isinstance(parsed, dict) else None
+        except Exception:
+            result = None
+        self._hcl_cache[resolved] = (mtime_ns, result)
+        return result
 
     def build_context(
         self,
@@ -108,10 +132,7 @@ class TerraformResolver:
             for tf_file in sorted(resolved_dir.glob("*.tf")):
                 if not tf_file.is_file():
                     continue
-                try:
-                    parsed = hcl2.loads(tf_file.read_text(encoding="utf-8"))
-                except Exception:
-                    continue
+                parsed = self.parse_hcl_cached(tf_file)
                 if not isinstance(parsed, dict):
                     continue
 

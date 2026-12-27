@@ -22,14 +22,18 @@ def extract_local_modules(
     current_dir: Path,
     caller_ctx: TerraformContext,
     resolver: TerraformResolver,
+    *,
+    parsed: dict[str, Any] | None = None,
 ) -> list[tuple[str, Path, dict[str, Any]]]:
     """Return list of (module_name, resolved_dir, resolved_inputs) for local `./`/`../` modules."""
-    try:
-        parsed = hcl2.loads(content)
-    except Exception:
-        return []
-    if not isinstance(parsed, dict):
-        return []
+    if parsed is None:
+        try:
+            loaded = hcl2.loads(content)
+        except Exception:
+            return []
+        if not isinstance(loaded, dict):
+            return []
+        parsed = loaded
 
     found: list[tuple[str, Path, dict[str, Any]]] = []
     for mod_entry in parsed.get("module", []):

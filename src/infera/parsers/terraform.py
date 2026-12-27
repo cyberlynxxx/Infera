@@ -55,6 +55,7 @@ class TerraformParser(BaseParser):
 
     def __init__(self, var_files: list[Path] | None = None) -> None:
         self.resolver = TerraformResolver(var_files=var_files)
+        self._module_cache: dict[tuple[Path, str], list[ResourceNode]] = {}
 
     def can_parse(self, path: Path) -> bool:
         suffix = path.suffix.lower()
@@ -82,12 +83,15 @@ class TerraformParser(BaseParser):
             return self._parse_plan_json(content, rel_path, scope)
         module_dir = path.resolve().parent
         ctx = self.resolver.build_context(module_dir)
-        nodes = self._parse_hcl(content, rel_path, scope, ctx=ctx)
+        parsed_hcl = self.resolver.parse_hcl_cached(path, content=content)
+        if parsed_hcl is None:
+            return []
+        nodes = self._parse_hcl(content, rel_path, scope, ctx=ctx, parsed=parsed_hcl)
 
-        # Follow local Terraform modules with cycle protection.
+        # Follow local Terraform modules with cycle protection and depth bound.
         visited: set[Path] = {module_dir}
         for mod_name, target_dir, caller_inputs in extract_local_modules(
-            content, module_dir, ctx, self.resolver
+            content, module_dir, ctx, self.resolver, parsed=parsed_hcl
         ):
             if not resolve_local_module_dir_safe(target_dir, visited):
                 continue
@@ -96,6 +100,7 @@ class TerraformParser(BaseParser):
                 caller_inputs=caller_inputs,
                 root_dir=root_dir,
                 visited=visited,
+                depth=1,
             )
             nodes.extend(prefix_module_nodes(child_nodes, f"module.{mod_name}", scope))
         return nodes
@@ -107,10 +112,17 @@ class TerraformParser(BaseParser):
         caller_inputs: dict[str, Any],
         root_dir: Path | None,
         visited: set[Path],
+        depth: int = 1,
     ) -> list[ResourceNode]:
+        if depth > 3:
+            return []
         resolved_dir = module_dir.resolve()
         if resolved_dir in visited:
             return []
+        # Memoize repeated module expansions (e.g., examples/* calling source = "../..").
+        cache_key = (resolved_dir, json.dumps(caller_inputs, sort_keys=True, default=str))
+        if cache_key in self._module_cache:
+            return self._module_cache[cache_key]
         visited = {*visited, resolved_dir}
 
         base_ctx = self.resolver.build_context(resolved_dir, var_files=[])
@@ -132,14 +144,17 @@ class TerraformParser(BaseParser):
             if not tf_file.is_file():
                 continue
             try:
-                content = tf_file.read_text(encoding="utf-8")
+                content = tf_file.read_text(encoding="utf-8", errors="ignore")
             except OSError:
+                continue
+            parsed_hcl = self.resolver.parse_hcl_cached(tf_file, content=content)
+            if parsed_hcl is None:
                 continue
             rel_path = to_posix_relpath(tf_file, root_dir)
             scope = make_scope(rel_path)
-            nodes.extend(self._parse_hcl(content, rel_path, scope, ctx=mod_ctx))
+            nodes.extend(self._parse_hcl(content, rel_path, scope, ctx=mod_ctx, parsed=parsed_hcl))
             for sub_name, sub_dir, sub_inputs in extract_local_modules(
-                content, resolved_dir, mod_ctx, self.resolver
+                content, resolved_dir, mod_ctx, self.resolver, parsed=parsed_hcl
             ):
                 if not resolve_local_module_dir_safe(sub_dir, visited):
                     continue
@@ -148,8 +163,10 @@ class TerraformParser(BaseParser):
                     caller_inputs=sub_inputs,
                     root_dir=root_dir,
                     visited=visited,
+                    depth=depth + 1,
                 )
                 nodes.extend(prefix_module_nodes(sub_nodes, f"module.{sub_name}", scope))
+        self._module_cache[cache_key] = nodes
         return nodes
 
     def _parse_hcl(
@@ -159,8 +176,10 @@ class TerraformParser(BaseParser):
         scope: str,
         *,
         ctx: TerraformContext | None = None,
+        parsed: dict[str, Any] | None = None,
     ) -> list[ResourceNode]:
-        parsed = hcl2.loads(content)
+        if parsed is None:
+            parsed = hcl2.loads(content)
         nodes: list[ResourceNode] = []
 
         for resource_entry in parsed.get("resource", []):

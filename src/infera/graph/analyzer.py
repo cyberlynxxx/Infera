@@ -92,6 +92,11 @@ _PLACEHOLDER_MARKERS = (
     "<",
     ">",
     "example",
+    "fake-for-",
+    "for-tests",
+    "for_tests",
+    "dummy",
+    "not-a-secret",
 )
 
 _LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
