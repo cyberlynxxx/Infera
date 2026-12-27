@@ -1,21 +1,45 @@
-# Infera
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/hero-light.svg">
+    <img alt="infera: offline graph-based security engine for Cloud and AI infrastructure" src="docs/hero-light.svg" width="100%">
+  </picture>
+</p>
 
-[![CI](https://github.com/cyberlynxxx/infera/actions/workflows/ci.yml/badge.svg)](https://github.com/cyberlynxxx/infera/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-0969DA)](https://sarifweb.azurewebsites.net/)
-[![CycloneDX 1.6](https://img.shields.io/badge/CycloneDX-1.6-007ACC)](https://cyclonedx.org/)
-[![Version](https://img.shields.io/badge/version-3.0.0-222222)](https://github.com/cyberlynxxx/infera/releases)
+<p align="center">
+  <a href="https://github.com/cyberlynxxx/infera/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/cyberlynxxx/infera/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <a href="https://www.python.org/"><img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-22863A?style=flat-square"></a>
+  <img alt="SARIF 2.1.0" src="https://img.shields.io/badge/SARIF-2.1.0-0969DA?style=flat-square">
+  <img alt="Offline, zero credentials" src="https://img.shields.io/badge/offline-zero%20credentials-18181B?style=flat-square">
+</p>
 
-Offline static security scanner for Cloud, IaC, Code, MLOps, and Agentic AI infrastructure. Infera parses Terraform, CloudFormation, Helm, Kubernetes, Docker Compose, Dockerfiles, Python AI applications (AST), GitHub Actions, and MCP configs into a single dependency graph, detects 15 multi-hop attack chains, analyzes IAM and RBAC privilege escalation offline, emits CycloneDX 1.6 AI-BOMs, simulates fixes in memory, and runs both a stdio LSP server and a local interactive workbench.
+<p align="center">
+  <a href="#quickstart">Quickstart</a> &middot;
+  <a href="#why-infera">Why Infera</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#capabilities">Capabilities</a> &middot;
+  <a href="#rule-catalog">Rule Catalog</a> &middot;
+  <a href="#ci-integration">CI Integration</a>
+</p>
 
-Zero network calls, zero cloud credentials, no `terraform` or `helm` binaries, and no extra dependencies beyond `python-hcl2`, `PyYAML`, `typer`, `rich`, and `pydantic>=2.0`.
+## Why Infera
 
-![Infera CLI Output](docs/demo.svg)
+Single-file IaC scanners report each misconfiguration on its own. A public SageMaker notebook, a wildcard IAM role and an unencrypted RAG bucket become three unrelated tickets. Together they are one path to your training data.
 
-## Installation
+Infera parses Terraform, CloudFormation, Helm, Kubernetes, Compose, Dockerfiles, Python and GitHub Actions into one dependency graph. It finds the multi-hop paths that cross notebooks, OIDC workflows, IAM roles, vector stores and agent runtimes. Then it ranks the single resources whose fix breaks the most paths.
 
-Install directly from GitHub (PyPI publishing for `infera-sec` is planned once real-world testing stabilizes):
+It runs fully offline. No cloud credentials, no network calls, no `terraform` or `helm` binary. The same input gives the same output.
+
+<p align="center">
+  <img alt="infera scan examples/ terminal output" src="docs/demo.svg" width="100%">
+</p>
+
+On the bundled `examples/` directory (26 files, 73 resources, 66 edges) a scan takes about a second and reports 139 active findings, 31 attack-chain instances covering all 15 chain types, and a Blast Radius score of 100/100.
+
+## Quickstart
+
+Install from GitHub. A PyPI release (`infera-sec`) is planned once the rule set has been hardened against more real repositories.
 
 ```bash
 pip install git+https://github.com/cyberlynxxx/infera.git
@@ -23,106 +47,437 @@ pip install git+https://github.com/cyberlynxxx/infera.git
 
 Requires Python 3.11 or newer.
 
-## Quickstart
-
 ```bash
-# Scan with Blast Radius score, chokepoints, attack chains, and MITRE ATLAS narratives
-infera scan examples/ --narrative
-
-# Scan multiple repositories together and detect cross-repo attack paths
-infera scan examples/multirepo_demo/repo_app examples/multirepo_demo/repo_infra
-
-# Filter by built-in policy pack
-infera rules --list-packs
-infera scan examples/ --pack zero-trust-agentic
-
-# Generate a CycloneDX 1.6 AI Bill of Materials
-infera bom examples/ --format cyclonedx --output ai-bom.json
-
-# Run an in-memory What-If Blast Radius simulation without touching disk
-infera simulate examples/ --top 2
-
-# Launch the localhost interactive workbench (127.0.0.1, CSRF-protected)
-infera ui examples/
-
-# Generate a standalone zero-CDN offline HTML report
-infera scan examples/ --format html --output report.html
-
-# Start the stdio Language Server with Quick Fixes
-infera lsp
+infera scan .                                          # terminal report, exit 1 on high or critical findings
+infera scan . --format html --output report.html       # single-file offline dashboard
+infera compliance . --framework all                    # OWASP LLM, ATLAS, NIST AI RMF, EU AI Act, ISO 42001
+infera fix . --dry-run                                 # unified diffs for safe fixes, nothing written
+infera baseline create . --output .infera-baseline.json
+infera simulate . --top 2                              # what-if: fix the top 2 chokepoints in memory
+infera bom . --output ai-bom.json                      # CycloneDX 1.6 AI-BOM
+infera ui .                                            # local workbench on 127.0.0.1:8420
 ```
 
-## Capabilities added in v3.0.0
+`infera rules` lists every rule. `infera rules --list-packs` lists the policy packs.
 
-- **Code-to-Cloud AST and Dockerfile analysis:** Stdlib `ast` inspection for Python AI/ML code (`openai`, `anthropic`, `google.genai`, `langchain`, `crewai`, `autogen`, `transformers`, `torch`, `vllm`, `litellm`, `mcp`, vector DB clients) and multi-stage Dockerfile parsing, linked directly into Kubernetes, Helm, and Compose deployments.
-- **CycloneDX 1.6 AI-BOM (`infera bom`):** Inventories ML models, AI SDKs/libraries (`pyproject.toml`, `requirements*.txt`, AST imports), MCP servers, gateways, Dockerfiles, datasets, and vector databases with component risk counts and graph dependencies.
-- **Offline IAM and RBAC escalation engine:** Evaluates AWS IAM policies (`Deny` precedence over `Allow`, `NotAction`, `PermissionsBoundary`), `iam:PassRole` + compute/AI escalation, self-escalation actions, multi-hop `sts:AssumeRole` chains, GCP escalation roles, and Kubernetes RBAC (`impersonate`, `bind`, `escalate`, `pods/exec`, `secrets` + `pods` create).
-- **What-If simulator (`infera simulate`):** Clones the graph in memory, removes selected nodes/rules or top N chokepoints, and reports exact Before vs After Blast Radius score, chains broken, and crown jewels protected.
-- **Red Team kill-chain narratives (`--narrative`):** Produces phased MITRE ATLAS narratives with read-only Blue Team verification checks for every active attack chain.
-- **Multi-repo correlation and graph-aware YAML rules:** Pass multiple paths to `scan`, `compliance`, `bom`, `simulate`, or `ui`, mark sub-repo roots with `.infera-repo`, and author custom multi-hop YAML policies using `graph_match`.
-- **Policy packs (`--pack`):** Built-in packs `eu-ai-act-high-risk`, `zero-trust-agentic`, and `finops-gpu`.
-- **LSP server (`infera lsp`) and Local Workbench (`infera ui`):** Live diagnostics and Quick Fixes over stdio JSON-RPC (see [docs/ide-integration.md](docs/ide-integration.md)), plus a CSRF-protected `127.0.0.1` web workbench with live `/api/simulate`, `/api/fix/preview`, `/api/fix/apply`, `/api/rescan`, and 5-tab Apple HIG UI (Overview, Attack Graph, Findings, Compliance, AI-BOM).
+## Dashboard
 
-## Rule catalog (85 built-in rules)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/graph-preview-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/graph-preview-light.svg">
+    <img alt="infera HTML dashboard: Blast Radius gauge, top chokepoints and attack graph" src="docs/graph-preview-light.svg" width="100%">
+  </picture>
+</p>
 
-| Domain | Rule IDs | Count | Checks |
-| :--- | :--- | :---: | :--- |
-| AWS AI | `INF-AWS-001` .. `INF-AWS-013` | 13 | SageMaker notebooks/domains/endpoints/lifecycle scripts/models/feature groups; Bedrock logging/agents/KBs/guardrails/customization; wildcard AI IAM; AI S3 public-access block and KMS. |
-| GCP Vertex AI | `INF-GCP-001` .. `INF-GCP-007` | 7 | Workbench/notebook public IP and SA; endpoint, index, tensorboard, metadata store, featurestore, and dataset CMEK/peering; AI GCS IAM/UBLA; shielded VM config. |
-| Azure AI | `INF-AZR-001` .. `INF-AZR-008` | 8 | OpenAI/AIServices network/local-auth/CMK/egress/RAI policies; ML workspaces and compute instances; Azure AI Search exposure. |
-| Kubernetes & LLM runtimes | `INF-K8S-001` .. `INF-K8S-003` | 3 | Exposed inference runtimes; privileged/root/`hostNetwork`/`hostPath` workloads; hardcoded AI API keys. |
-| Vector databases | `INF-VDB-001` .. `INF-VDB-003` | 3 | Public unauthenticated vector DBs; OpenSearch Serverless policies; missing TLS in transit. |
-| MLOps & GPU | `INF-MLO-001` .. `INF-MLO-004` | 4 | Unpinned HF revisions and `:latest` images; `trust_remote_code`/pickle; exposed Ray/MLflow/Jupyter/Gradio/ComfyUI; missing memory/GPU limits. |
-| CI/CD & OIDC | `INF-CICD-001` .. `INF-CICD-004` | 4 | `pull_request_target` + OIDC; broad GitHub OIDC trust `sub`; unpinned Actions; `write-all` and secret leaks. |
-| Agentic AI & MCP | `INF-AGT-001` .. `INF-AGT-005` | 5 | Unauth/non-TLS remote MCP servers; shell/root filesystem tools; hardcoded MCP secrets; unauth AI gateways; unrestricted code-exec/fetch tools. |
-| State, backends & CFN | `INF-STF-001` .. `INF-STF-003` | 3 | Plaintext `.tfstate` secrets; unencrypted remote TF backends; CFN secret params missing `NoEcho: true`. |
-| Dockerfile AI | `INF-DCK-001` .. `INF-DCK-005` | 5 | Root `USER`, unpinned ML/CUDA base images, pipe-to-shell/plaintext downloads, baked secrets/`.env`, `0.0.0.0` AI ports without auth or `HEALTHCHECK`. |
-| Python AI AST | `INF-APP-001` .. `INF-APP-006` | 6 | Unsafe deserialization (`torch.load`, `pickle`, `joblib`, `yaml.load`), `trust_remote_code=True`, raw agent shell/REPL tools, direct `eval`/`exec`/SQL on LLM output, hardcoded keys, TLS bypass/HTTP. |
-| IAM & RBAC escalation | `INF-IAM-001` .. `INF-IAM-005` | 5 | AWS `iam:PassRole` + compute/AI create, AWS self-escalation, broad `sts:AssumeRole`/cross-account trust, GCP escalation roles, K8s RBAC escalation verbs/`pods/exec`/`secrets`+`pods`. |
-| GPU FinOps | `INF-FIN-001` .. `INF-FIN-004` | 4 | Unbounded GPU autoscalers/node groups, unthrottled LLM gateways/endpoints, missing idle auto-shutdown, training jobs missing runtime caps. |
-| Attack chains | `INF-CHN-001` .. `INF-CHN-015` | 15 | Multi-hop cross-domain graph detections listed below. |
+- `--format html` writes one self-contained file. No scripts, stylesheets or fonts are loaded from the network, so it opens on an air-gapped machine.
+- The Blast Radius score (0 to 100) and the Chokepoint table tell you where one fix removes the most attack paths. Toggle Simulate Fix on a row to see the score move.
+- Dark and light themes follow your choice and are saved in `localStorage`. Views: Overview, Attack Graph, Findings, Compliance, AI-BOM. Print produces a clean white PDF.
 
-### Attack chains
+## Architecture
 
-| Rule ID | Path |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg">
+    <img alt="infera pipeline: inputs, parsers, graph and risk engine, outputs" src="docs/architecture-light.svg" width="100%">
+  </picture>
+</p>
+
+Every parser emits normalized `ResourceNode` objects with the exact file and line. Rules run on those nodes. Attack-chain rules run on the graph built from them.
+
+| Ecosystem | What is parsed |
 | :--- | :--- |
-| `INF-CHN-001` | Public notebook -> over-privileged IAM role/SA -> training or RAG bucket |
-| `INF-CHN-002` | Bedrock agent without guardrails -> broad tool execution role |
-| `INF-CHN-003` | Public unauthenticated vector DB without TLS <-> LLM/RAG service |
-| `INF-CHN-004` | Public inference/proxy service + hardcoded AI provider API keys |
-| `INF-CHN-005` | `pull_request_target` workflow -> broad Terraform OIDC role -> cloud AI |
-| `INF-CHN-006` | Public MLOps/LLM service -> unsafe deserialization -> privileged container |
-| `INF-CHN-007` | Public AI gateway/UI -> unauthenticated or over-privileged MCP server |
-| `INF-CHN-008` | Plaintext `.tfstate` secrets + unencrypted backend -> cloud AI resources |
-| `INF-CHN-009` | CloudFormation public AI stack -> over-privileged IAM role -> S3 RAG bucket |
-| `INF-CHN-010` | Helm public LLM runtime -> unauthenticated vector DB |
-| `INF-CHN-011` | Python AI agent tool/exec -> root Dockerfile -> deployed workload |
-| `INF-CHN-012` | Exposed workload -> IAM role or K8s SA escalation edge -> AI crown jewels |
-| `INF-CHN-013` | Unpinned ML image/model + unsafe deserialization / `trust_remote_code` |
-| `INF-CHN-014` | Cross-repo app/MCP secret or HTTP endpoint -> cloud AI / vector DB repo |
-| `INF-CHN-015` | Public unthrottled LLM gateway/endpoint -> unbounded GPU workload/HPA |
+| Terraform | `.tf`, `tfplan.json`, `variables.tf`, locals, `*.tfvars`, `--var-file`, local `module` blocks with cycle detection, `backend` blocks, `*.tfstate` |
+| CloudFormation / SAM | YAML and JSON, `Parameters` defaults, `!Ref`, `!GetAtt`, `!Sub`, `!Join`, `!FindInMap` |
+| Helm | `Chart.yaml`, `values.yaml` (plus `--values`), `templates/*.yaml`, rendered offline |
+| Kubernetes | Multi-document YAML: workloads, Services, Ingress, Roles, ClusterRoles and bindings |
+| Docker Compose | Services, ports, environment, `depends_on`, links |
+| Dockerfile | Multi-stage `FROM`, `USER`, `ENV`, `ARG`, `RUN`, `COPY`, `EXPOSE`, `CMD`, `HEALTHCHECK` |
+| Python | Stdlib `ast`: AI SDK imports, model loaders, agent tools, unsafe calls, hardcoded keys |
+| GitHub Actions | Triggers, permissions, action pinning, OIDC role and workload identity references |
+| Agentic / MCP | `mcp.json`, `claude_desktop_config.json`, `litellm_config.yaml`, `dify*.yaml`, `open-webui*.yaml`, `agents.yaml` |
+| IAM policy JSON | AWS, GCP and Azure policy documents |
 
-## CLI reference
+## Capabilities
 
-| Command | Options and behavior |
-| :--- | :--- |
-| `infera scan <paths...>` | `--format [terminal\|sarif\|json\|markdown\|html\|diff]`, `--output`, `--severity`, `--fail-on`, `--config`, `--exclude`, `--rules-dir`, `--pack`, `--var-file`, `--values`, `--baseline`, `--git-diff`, `--chokepoints/--no-chokepoints`, `--narrative`, `--workers`, `--include-chains/--no-chains`. |
-| `infera bom <paths...>` | `--format [cyclonedx\|terminal\|markdown]`, `--output`. |
-| `infera simulate <paths...>` | `--fix <node_or_rule>` (repeatable), `--top <N>`, `--format [terminal\|json]`. |
-| `infera compliance <paths...>` | `--framework [all\|owasp\|atlas\|nist\|eu-ai-act\|iso42001]`, `--format [terminal\|json\|markdown\|html]`, `--output`. |
-| `infera fix <path>` | `--dry-run` (default) or `--apply`, `--rule`, `--severity`. |
-| `infera baseline create <path>` | Write `.infera-baseline.json` with deterministic SHA-256 fingerprints. |
-| `infera lsp` | Run pure-Python stdio LSP server (`initialize`, diagnostics, Quick Fixes). |
-| `infera ui <paths...>` | `--host` (default `127.0.0.1`), `--port` (default `8420`), `--no-browser`, `--allow-remote`. |
-| `infera rules` | `--provider`, `--severity`, `--rules-dir`, `--pack`, `--list-packs`. |
-| `infera init` | Write a starter `.infera.yml`. |
-| `infera version` | Print version and loaded rule count. |
+### Attack chains and chokepoints
 
-Exit codes: `0` clean (or all findings baselined/suppressed below `--fail-on`), `1` unsuppressed findings met or exceeded `--fail-on`, `2` invalid arguments, config, or unreadable target path.
+Findings are nodes in a graph. Infera links a resource to the IAM role, service account, image or workflow it uses, then walks from entry points to crown jewels. Each chain gets a rule ID. Each node gets a role (entry point, pivot, crown jewel) and a downstream-impact count.
 
-## Documentation and license
+The Chokepoint table counts, per node, how many distinct chains pass through it. Fixing the top row removes 6 of 31 chains on `examples/`.
 
-- IDE integration: [docs/ide-integration.md](docs/ide-integration.md)
-- Security policy: [SECURITY.md](SECURITY.md)
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- License: [MIT](LICENSE), Copyright (c) 2026 Youness Moufleh.
+```text
++--------------------------------------------------------------------------------------------------------+
+| Infera Offline Cloud & AI Security Platform                                                            |
+| Files: 26 | Resources: 73 | Edges: 66 | Rules: 85 | Elapsed: 805 ms                                    |
+| Blast Radius Score: 100/100 (Grade F) | Entry Points: 14 | Pivots: 26 | Crown Jewels: 16               |
+| Active: 139 (CRITICAL: 77, HIGH: 43, MEDIUM: 19, LOW: 0)                                               |
+| Suppressed: 0 | Baselined: 0 | Attack chains: 31                                                       |
++--------------------------------------------------------------------------------------------------------+
+                                  Top Chokepoints (Remediation ROI)
++---------------------------------------------------------------------------------------------------+
+| Rank  | Chokepoint Node                         | Role         | Chains Broken  | Path Reduction  |
+|-------+-----------------------------------------+--------------+----------------+-----------------|
+| #1    | aws_iam_role.c2c_esc_role               | pivot        | 6/31           | 19%             |
+| #2    | Deployment/mlops/ray-serve-llm          | pivot        | 3/31           | 10%             |
+| #3    | service/open-webui                      | entry_point  | 3/31           | 10%             |
+| #4    | Deployment/default/c2c-agent-deploy     | pivot        | 2/31           | 6%              |
+| #5    | Deployment/helm-rag/helm-rag-stack-vllm | pivot        | 2/31           | 6%              |
++---------------------------------------------------------------------------------------------------+
+```
+
+`--narrative` adds a phased MITRE ATLAS kill-chain narrative for every chain, with read-only checks a blue team can run to confirm the path exists in production.
+
+### What-if simulation
+
+`infera simulate` clones the graph in memory, removes the nodes or rules you name, and recomputes the score. Nothing on disk changes.
+
+```bash
+infera simulate examples/ --top 2                      # top 2 chokepoints
+infera simulate examples/ --fix aws_iam_role.c2c_esc_role --fix INF-K8S-001
+infera simulate examples/ --top 2 --format json
+```
+
+On `examples/`, fixing the top two chokepoints takes the chain count from 31 to 22 and active findings from 139 to 121. The score stays at 100 because the bundled examples are deliberately saturated.
+
+### Compliance mapping and safe auto-fix
+
+Every rule maps to OWASP Top 10 for LLM Applications (2025), MITRE ATLAS, NIST AI RMF 1.0, the EU AI Act and ISO/IEC 42001. `infera compliance` reports PASS or FAIL per control and links each failure to rule IDs and file locations.
+
+```bash
+infera compliance . --framework nist --format markdown --output nist.md
+```
+
+`infera fix` is a dry run unless you pass `--apply`. It edits one attribute at a time, re-parses the file with the matching parser, and restores the original if parsing fails. It then rescans and prints before and after counts.
+
+```bash
+infera fix . --rule INF-AWS-001            # preview
+infera fix . --rule INF-AWS-001 --apply    # write, verify, roll back on failure
+```
+
+Fixable rules: `INF-AWS-001`, `INF-AWS-002`, `INF-AZR-001`, `INF-AZR-002`, `INF-AZR-005`, `INF-GCP-001`, `INF-GCP-004`, `INF-K8S-001`, `INF-K8S-002`, `INF-MLO-002`, `INF-STF-002`, `INF-VDB-001`.
+
+### Code to cloud
+
+The Python AST parser and the Dockerfile parser feed the same graph as your IaC. An agent file with a raw shell tool, packaged in a root Dockerfile, deployed to a pod whose service account can read secrets is one chain (`INF-CHN-011`).
+
+### Multi-repo scanning
+
+Pass several paths. Each path becomes a repo root, or put a `.infera-repo` marker file in a directory to make it one inside a monorepo. When one repo references a service, bucket or role that another repo defines, the link becomes a graph edge.
+
+```bash
+infera scan examples/multirepo_demo/repo_app examples/multirepo_demo/repo_infra
+```
+
+`infera scan`, `compliance`, `bom`, `simulate` and `ui` all accept multiple paths.
+
+### AI-BOM
+
+`infera bom` writes a CycloneDX 1.6 bill of materials: models (Bedrock, Vertex, Azure, Hugging Face, vLLM and Ollama), AI libraries from `pyproject.toml`, `requirements*.txt` and imports, MCP servers, gateways, vector databases and AI data stores. Each component carries its finding count and highest severity. On `examples/` it lists 44 components. Formats: `cyclonedx` (default), `terminal`, `markdown`.
+
+### Policy packs
+
+`--pack` restricts a scan to a named subset. Repeat it or pass a comma-separated list.
+
+| Pack | Rules | Focus |
+| :--- | ---: | :--- |
+| `eu-ai-act-high-risk` | 41 | EU AI Act Art. 10/12/15 controls: data governance, logging, encryption, guardrails, and supply-chain integrity. |
+| `zero-trust-agentic` | 38 | Agentic AI, MCP servers, AI gateways, Python agent AST tools, IAM/RBAC escalation, and CI/CD OIDC chains. |
+| `finops-gpu` | 11 | GPU autoscaling bounds, rate/budget limits, idle auto-shutdown, job timeouts, and Denial-of-Wallet chains. |
+
+```bash
+infera scan . --pack zero-trust-agentic
+```
+
+### Editor integration and local workbench
+
+`infera lsp` is a stdio language server. It publishes diagnostics on open, change and save, and returns quick fixes for rules that `infera fix` can repair. Setup for VS Code, Neovim and other clients is in [docs/ide-integration.md](docs/ide-integration.md).
+
+`infera ui <paths>` starts the dashboard as a local app. It binds to `127.0.0.1` and refuses other hosts unless you pass `--allow-remote`. Every `POST` needs a per-session token in `X-Infera-Token`. From the page you can simulate fixes, preview diffs, apply safe fixes and rescan.
+
+## CI Integration
+
+### Baselines and pull requests
+
+Adopt Infera on a repository with existing findings without blocking every merge.
+
+```bash
+infera baseline create . --output .infera-baseline.json    # record current findings
+infera scan . --baseline .infera-baseline.json             # fail only on new findings
+infera scan . --git-diff origin/main --format markdown     # scope the report to changed files
+```
+
+Fingerprints hash the rule ID, relative path, resource address and resource type, so moving a block up or down a file does not invalidate the baseline. `--git-diff` still parses the whole tree, so cross-file chains are not missed. It runs `git diff --name-only <ref>`, so the ref must exist in the checkout (use `fetch-depth: 0` on GitHub Actions). A bad ref or a non-git directory exits with code 2.
+
+### Governance
+
+`infera init` writes a starter `.infera.yml`. Suppressions need a reason. An expired suppression re-activates the finding and prints a warning.
+
+```yaml
+fail_on: high
+exclude_paths:
+  - "**/tests/**"
+disabled_rules: []
+custom_rules_dirs:
+  - policies/infera
+suppressions:
+  - rule_id: INF-AWS-002
+    resource: aws_sagemaker_notebook_instance.sandbox
+    reason: "Ephemeral isolated training sandbox"
+    expires: "2027-06-01"
+```
+
+Inline, on the resource line or the line before it. A directive without a `reason` is rejected.
+
+```hcl
+# infera:ignore INF-AWS-002 reason="Ephemeral isolated sandbox"
+resource "aws_sagemaker_notebook_instance" "sandbox" { ... }
+```
+
+### Custom YAML policies
+
+Write organisation rules without touching Python. Load them with `--rules-dir` or `custom_rules_dirs`. Conditions support `exists`, `not_exists`, `equals`, `not_equals`, `contains`, `not_contains`, `regex`, `in` and `not_in`. A `graph_match` block expresses multi-hop policies; see `examples/custom_rules/`.
+
+```yaml
+id: ORG-AI-010
+title: AI endpoints must run in approved regions
+severity: high
+provider: azure
+owasp_llm: [LLM06]
+mitre_atlas: [AML.T0040]
+description: Azure OpenAI accounts must be deployed in an approved region.
+remediation:
+  - Move the account to an approved region.
+match:
+  resource_types:
+    - azurerm_cognitive_account
+  all_of:
+    - field: properties.location
+      operator: not_in
+      value: [eastus, westeurope]
+```
+
+A schema error in a rule file exits with code 2 and names the file.
+
+### Code scanning
+
+The first scan writes SARIF and never fails. The second scan is the gate and uses the default threshold (`high`).
+
+```yaml
+name: infera
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install git+https://github.com/cyberlynxxx/infera.git
+      - run: infera scan . --format sarif --output infera.sarif --fail-on none
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: infera.sarif
+      - run: infera scan .
+```
+
+Exit codes: `0` no unsuppressed finding at or above `--fail-on`; `1` at least one; `2` bad arguments, malformed config, or unreadable path.
+
+## Rule Catalog
+
+| Domain | Rule IDs | Count | Covers |
+| :--- | :--- | ---: | :--- |
+| AWS AI | `INF-AWS-001` to `INF-AWS-013` | 13 | SageMaker, Bedrock, wildcard AI IAM, AI S3 buckets |
+| GCP Vertex AI | `INF-GCP-001` to `INF-GCP-007` | 7 | Workbench, endpoints, indexes, featurestores, AI buckets |
+| Azure AI | `INF-AZR-001` to `INF-AZR-008` | 8 | OpenAI and AI Services, ML workspaces, AI Search |
+| Kubernetes and LLM runtimes | `INF-K8S-001` to `INF-K8S-003` | 3 | Exposed inference, privileged pods, hardcoded keys |
+| Vector databases | `INF-VDB-001` to `INF-VDB-003` | 3 | Public or unauthenticated stores, missing TLS |
+| MLOps and GPU | `INF-MLO-001` to `INF-MLO-004` | 4 | Unpinned models, unsafe deserialization, exposed control planes |
+| CI/CD and OIDC | `INF-CICD-001` to `INF-CICD-004` | 4 | pull_request_target, broad OIDC trust, unpinned Actions |
+| Agentic AI and MCP | `INF-AGT-001` to `INF-AGT-005` | 5 | MCP exposure, shell tools, gateway auth, code execution |
+| State, backends, CFN | `INF-STF-001` to `INF-STF-003` | 3 | Secrets in .tfstate, unencrypted backends, NoEcho |
+| Dockerfile | `INF-DCK-001` to `INF-DCK-005` | 5 | Root user, unpinned bases, pipe-to-shell, baked secrets |
+| Python AI code (AST) | `INF-APP-001` to `INF-APP-006` | 6 | torch.load, trust_remote_code, agent shell tools, eval on LLM output |
+| IAM and RBAC escalation | `INF-IAM-001` to `INF-IAM-005` | 5 | PassRole, self-escalation, AssumeRole chains, GCP and K8s |
+| GPU FinOps | `INF-FIN-001` to `INF-FIN-004` | 4 | Unbounded autoscaling, missing rate limits, idle shutdown |
+| Attack chains | `INF-CHN-001` to `INF-CHN-015` | 15 | Multi-hop paths across the graph |
+| **Total** | | **85** | |
+
+<details>
+<summary>View all 85 built-in rules and 15 attack chains</summary>
+
+#### AWS AI
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-AWS-001` | CRITICAL | LLM06, AML.T0040 | SageMaker Notebook Direct Internet Access Enabled |
+| `INF-AWS-002` | HIGH | LLM06, AML.T0012 | SageMaker Notebook Root Access Enabled |
+| `INF-AWS-003` | HIGH | LLM02, AML.T0025 | SageMaker Notebook or Domain Missing KMS Encryption or VPC Isolation |
+| `INF-AWS-004` | HIGH | LLM02, AML.T0025 | SageMaker Endpoint Configuration Missing KMS Encryption |
+| `INF-AWS-005` | MEDIUM | LLM02, AML.T0024 | Bedrock Model Invocation Logging Persists Raw Content Without KMS |
+| `INF-AWS-006` | HIGH | LLM01, AML.T0051 | Bedrock Agent Missing Guardrail Configuration |
+| `INF-AWS-007` | HIGH | LLM08, AML.T0020 | Bedrock Knowledge Base Vector Storage Lacks KMS Encryption or Uses Plaintext Secret |
+| `INF-AWS-008` | CRITICAL | LLM06, AML.T0044 | Over-Privileged Wildcard IAM Policy Attached to AI Role |
+| `INF-AWS-009` | HIGH | LLM02, AML.T0025 | AI/Training/RAG S3 Bucket Missing Public Access Block or KMS Encryption |
+| `INF-AWS-010` | MEDIUM | LLM02, AML.T0051 | Bedrock Guardrail Missing PII Redaction or Content Filters |
+| `INF-AWS-011` | HIGH | LLM03, AML.T0010 | SageMaker Lifecycle Script Executes Unverified Remote Code or chmod 777 |
+| `INF-AWS-012` | HIGH | LLM02, AML.T0025 | Bedrock Custom Model / Fine-Tuning Job Missing VPC or KMS Encryption |
+| `INF-AWS-013` | MEDIUM | LLM02, AML.T0025 | SageMaker Feature Group Missing KMS Encryption or Model Lacks Network Isolation |
+
+#### GCP Vertex AI
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-GCP-001` | CRITICAL | LLM06, AML.T0040 | Vertex AI Workbench / Notebook Exposes Public IP |
+| `INF-GCP-002` | HIGH | LLM06, AML.T0012 | Vertex AI Workbench Uses Default Compute Engine Service Account |
+| `INF-GCP-003` | HIGH | LLM02, AML.T0025 | Vertex AI Endpoint or Index Missing CMEK or Private Network Peering |
+| `INF-GCP-004` | CRITICAL | LLM04, AML.T0020 | AI/Model GCS Bucket Publicly Accessible or Missing Uniform Access |
+| `INF-GCP-005` | MEDIUM | LLM03, AML.T0010 | Vertex AI Workbench Missing Full Shielded VM Configuration |
+| `INF-GCP-006` | HIGH | LLM02, AML.T0025 | Vertex AI Tensorboard or Metadata Store Missing CMEK Encryption |
+| `INF-GCP-007` | HIGH | LLM02, AML.T0025 | Vertex AI Featurestore or Dataset Missing CMEK Encryption |
+
+#### Azure AI
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-AZR-001` | CRITICAL | LLM06, AML.T0040 | Azure OpenAI / AI Services Public Network Access Unrestricted |
+| `INF-AZR-002` | HIGH | LLM06, AML.T0012 | Azure AI Service Allows Local Static API Key Authentication |
+| `INF-AZR-003` | HIGH | LLM02, AML.T0025 | Azure OpenAI or ML Workspace Missing Customer-Managed Key Encryption |
+| `INF-AZR-004` | HIGH | LLM03, AML.T0040 | Azure ML Workspace Exposed Publicly or Missing HBI / Isolated Image Build |
+| `INF-AZR-005` | MEDIUM | LLM02, AML.T0025 | Azure OpenAI / AI Services Outbound Network Access Unrestricted |
+| `INF-AZR-006` | CRITICAL | LLM08, AML.T0020 | Azure AI Search (RAG) Public Network Access or Static Admin Keys Enabled |
+| `INF-AZR-007` | HIGH | LLM06, AML.T0040 | Azure ML Compute Instance Exposes Public SSH or Public Node IP |
+| `INF-AZR-008` | MEDIUM | LLM01, AML.T0051 | Azure OpenAI Deployment Missing Responsible AI (RAI) Content Filter Policy |
+
+#### Kubernetes and LLM runtimes
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-K8S-001` | CRITICAL | LLM06, AML.T0040 | Self-Hosted LLM Inference Runtime Publicly Exposed |
+| `INF-K8S-002` | HIGH | LLM06, AML.T0012 | Privileged or Unsafe Kubernetes AI Workload Configuration |
+| `INF-K8S-003` | CRITICAL | LLM02, AML.T0025 | Hardcoded AI Provider API Key or Token Detected |
+
+#### Vector databases
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-VDB-001` | CRITICAL | LLM08, AML.T0020 | Vector Database Publicly Exposed Without Authentication |
+| `INF-VDB-002` | HIGH | LLM08, AML.T0025 | OpenSearch Serverless Security Policy Allows Public Access or Lacks KMS Key |
+| `INF-VDB-003` | MEDIUM | LLM02, AML.T0025 | Vector Database Running Without TLS Encryption in Transit |
+
+#### MLOps and GPU
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-MLO-001` | HIGH | LLM03, AML.T0010 | Unpinned AI/LLM Model Revision or Mutable Container Image Tag |
+| `INF-MLO-002` | CRITICAL | LLM03, AML.T0010 | Unsafe Model Deserialization Enabled (trust_remote_code / Pickle) |
+| `INF-MLO-003` | CRITICAL | LLM06, AML.T0040 | Unauthenticated MLOps Control Plane Publicly Exposed |
+| `INF-MLO-004` | MEDIUM | LLM10, AML.T0029 | GPU or LLM Inference Workload Missing Resource Limits |
+
+#### CI/CD and OIDC
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-CICD-001` | CRITICAL | LLM06, AML.T0040 | Unsafe pull_request_target Trigger With Cloud OIDC or Untrusted Checkout |
+| `INF-CICD-002` | CRITICAL | LLM06, AML.T0044 | Overly Broad GitHub OIDC Trust Policy on AI/ML IAM Role |
+| `INF-CICD-003` | HIGH | LLM03, AML.T0010 | GitHub Action Not Pinned to Immutable 40-Character Commit SHA |
+| `INF-CICD-004` | HIGH | LLM02, AML.T0025 | GitHub Workflow Grants write-all Permissions or Leaks AI Secrets |
+
+#### Agentic AI and MCP
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-AGT-001` | CRITICAL | LLM06, AML.T0040 | Remote MCP Server Exposed Without TLS or Authentication |
+| `INF-AGT-002` | CRITICAL | LLM06, AML.T0012 | MCP Server Exposes Unrestricted Shell or Root Filesystem Tools |
+| `INF-AGT-003` | HIGH | LLM02, AML.T0025 | Hardcoded Cloud or AI Provider Credentials Inside MCP Config |
+| `INF-AGT-004` | CRITICAL | LLM06, AML.T0040 | AI Gateway or Agent UI Exposed Without Master Key or Authentication |
+| `INF-AGT-005` | HIGH | LLM06, AML.T0048 | Unrestricted Agentic Code Execution or Outbound Fetch Tool Enabled |
+
+#### State, backends, CFN
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-STF-001` | CRITICAL | LLM02, AML.T0025 | Plaintext AI or Cloud Credentials Stored in Terraform State |
+| `INF-STF-002` | HIGH | LLM02, AML.T0025 | Remote Terraform State Backend Missing Encryption or Locking |
+| `INF-STF-003` | HIGH | LLM02, AML.T0025 | CloudFormation Secret Parameter Missing NoEcho: true |
+
+#### Dockerfile
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-DCK-001` | HIGH | LLM06, AML.T0012 | AI Container Dockerfile Runs as Root |
+| `INF-DCK-002` | HIGH | LLM03, AML.T0010 | Unpinned `:latest` or Tagless AI/ML Base Image |
+| `INF-DCK-003` | CRITICAL | LLM03, AML.T0010 | Dockerfile Executes Unverified Remote Script or Plaintext Download |
+| `INF-DCK-004` | CRITICAL | LLM02, AML.T0025 | Hardcoded Secret or Sensitive File Baked into Docker Image |
+| `INF-DCK-005` | MEDIUM | LLM06, AML.T0040 | AI Container Exposes Service on 0.0.0.0 Without Auth or Healthcheck |
+
+#### Python AI code (AST)
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-APP-001` | CRITICAL | LLM03, AML.T0010 | Unsafe Model or Artifact Deserialization in Python Code |
+| `INF-APP-002` | CRITICAL | LLM03, AML.T0010 | Remote Code Execution Enabled via `trust_remote_code=True` |
+| `INF-APP-003` | CRITICAL | LLM06, AML.T0012 | Unrestricted OS or Code Execution Tool Exposed to AI Agent |
+| `INF-APP-004` | HIGH | LLM05, AML.T0051 | Direct Execution of LLM Output (`eval`/`exec`/`subprocess`/SQL) |
+| `INF-APP-005` | CRITICAL | LLM02, AML.T0025 | Hardcoded AI or Cloud API Key in Python Source Code |
+| `INF-APP-006` | HIGH | LLM02, AML.T0025 | TLS Verification Disabled or Plaintext HTTP in Python AI Client |
+
+#### IAM and RBAC escalation
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-IAM-001` | CRITICAL | LLM06, AML.T0044 | AWS `iam:PassRole` Escalation Path on AI/ML Role |
+| `INF-IAM-002` | CRITICAL | LLM06, AML.T0044 | AWS IAM Self-Escalation Permissions Granted to Role |
+| `INF-IAM-003` | HIGH | LLM06, AML.T0044 | Overly Broad `sts:AssumeRole` or Unconstrained Cross-Account Trust |
+| `INF-IAM-004` | CRITICAL | LLM06, AML.T0044 | GCP AI Service Account Granted Primitive or Escalation Role |
+| `INF-IAM-005` | CRITICAL | LLM06, AML.T0012 | Kubernetes RBAC Grants Escalation Privileges to AI ServiceAccount |
+
+#### GPU FinOps
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-FIN-001` | HIGH | LLM10, AML.T0029 | GPU Autoscaler or Node Group Missing Safe Upper Bound |
+| `INF-FIN-002` | HIGH | LLM10, AML.T0029 | LLM Gateway or Endpoint Missing Rate Limits or Budget Controls |
+| `INF-FIN-003` | MEDIUM | LLM10, AML.T0029 | Interactive ML Compute Instance Missing Idle Auto-Shutdown |
+| `INF-FIN-004` | MEDIUM | LLM10, AML.T0029 | GPU Training or Fine-Tuning Job Missing Maximum Runtime Cap |
+
+#### Attack chains
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-CHN-001` | CRITICAL | LLM06, AML.T0040 | Public Notebook -> Over-Privileged Role -> Sensitive RAG/Training Bucket |
+| `INF-CHN-002` | CRITICAL | LLM01, AML.T0051 | Unprotected Bedrock Agent -> Broad Tool Execution Role |
+| `INF-CHN-003` | CRITICAL | LLM08, AML.T0020 | Public Unauthenticated Vector DB -> RAG Poisoning |
+| `INF-CHN-004` | CRITICAL | LLM02, AML.T0025 | Public LLM Inference Service + Hardcoded API Keys |
+| `INF-CHN-005` | CRITICAL | LLM06, AML.T0044 | Untrusted GitHub Actions PR Workflow -> Broad OIDC Role -> Cloud AI Access |
+| `INF-CHN-006` | CRITICAL | LLM03, AML.T0012 | Public MLOps/LLM -> Unsafe Deserialization -> Privileged Container |
+| `INF-CHN-007` | CRITICAL | LLM06, AML.T0048 | Public AI Gateway/UI -> Risky MCP Server -> Local/Cloud Pivot |
+| `INF-CHN-008` | CRITICAL | LLM02, AML.T0025 | Plaintext .tfstate Secrets + Unencrypted Backend -> Cloud AI Takeover |
+| `INF-CHN-009` | CRITICAL | LLM06, AML.T0040 | CloudFormation Public AI Stack -> Over-Privileged IAM Role -> S3 Bucket |
+| `INF-CHN-010` | CRITICAL | LLM08, AML.T0020 | Helm Public LLM Runtime -> Unauthenticated Vector DB |
+| `INF-CHN-011` | CRITICAL | LLM06, AML.T0012 | Code-to-Cloud Prompt-to-Shell-to-Cloud |
+| `INF-CHN-012` | CRITICAL | LLM06, AML.T0044 | Hidden IAM / RBAC Escalation -> AI Crown Jewels |
+| `INF-CHN-013` | CRITICAL | LLM03, AML.T0010 | Poisoned AI Model Supply Chain |
+| `INF-CHN-014` | CRITICAL | LLM02, AML.T0025 | Cross-Repo Shadow AI & Credential Pivot |
+| `INF-CHN-015` | CRITICAL | LLM10, AML.T0029 | Public Unthrottled LLM -> Unbounded GPU Exhaustion |
+
+</details>
+
+---
+
+<p align="center">
+  <a href="CONTRIBUTING.md">Contributing</a> &middot;
+  <a href="SECURITY.md">Security</a> &middot;
+  <a href="docs/ide-integration.md">IDE integration</a> &middot;
+  <a href="LICENSE">MIT License</a>
+</p>

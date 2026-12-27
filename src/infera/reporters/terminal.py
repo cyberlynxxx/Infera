@@ -27,6 +27,7 @@ def render_terminal_report(
     max_patches: int = 5,
     show_chokepoints: bool = True,
     show_narratives: bool = False,
+    max_rows: int | None = None,
 ) -> str:
     """Render a clean, Windows-safe Rich terminal report and return its text."""
     capture_console = console or Console(record=True, width=120, legacy_windows=True)
@@ -65,7 +66,7 @@ def render_terminal_report(
         f"([bold red]CRITICAL: {counts[Severity.CRITICAL]}[/bold red], "
         f"[red]HIGH: {counts[Severity.HIGH]}[/red], "
         f"[yellow]MEDIUM: {counts[Severity.MEDIUM]}[/yellow], "
-        f"[cyan]LOW: {counts[Severity.LOW]}[/cyan]) | "
+        f"[cyan]LOW: {counts[Severity.LOW]}[/cyan])\n"
         f"Suppressed: {len(suppressed)} | "
         f"Baselined: {len(baselined)} | "
         f"Attack chains: {len(result.attack_chain_findings)}"
@@ -103,6 +104,18 @@ def render_terminal_report(
         capture_console.print("[bold green]PASS: No unsuppressed findings detected.[/bold green]")
         return capture_console.export_text() if console is None else ""
 
+    table_rows = active
+    if max_rows is not None:
+        seen_rule_ids: set[str] = set()
+        table_rows = []
+        for candidate in active:
+            if candidate.rule_id in seen_rule_ids:
+                continue
+            seen_rule_ids.add(candidate.rule_id)
+            table_rows.append(candidate)
+            if len(table_rows) >= max_rows:
+                break
+
     table = Table(title="Security Findings", box=box.ASCII, show_lines=False)
     table.add_column("Severity", width=9)
     table.add_column("Rule ID", width=12)
@@ -110,7 +123,7 @@ def render_terminal_report(
     table.add_column("Location", overflow="fold")
     table.add_column("Title & Evidence", overflow="fold")
 
-    for finding in active:
+    for finding in table_rows:
         style = _SEVERITY_STYLE[finding.severity]
         frameworks = ", ".join([*finding.compliance.owasp_llm, *finding.compliance.mitre_atlas])
         loc = f"{finding.location.file_path}:{finding.location.start_line}"
@@ -123,8 +136,21 @@ def render_terminal_report(
             detail,
         )
     capture_console.print(table)
+    if len(table_rows) < len(active):
+        capture_console.print(
+            f"[dim]Showing {len(table_rows)} of {len(active)} active findings (first per rule).[/dim]"
+        )
 
     chains = result.attack_chain_findings
+    if max_rows is not None:
+        seen_chain_ids: set[str] = set()
+        unique_chains = []
+        for chain_candidate in chains:
+            if chain_candidate.rule_id in seen_chain_ids:
+                continue
+            seen_chain_ids.add(chain_candidate.rule_id)
+            unique_chains.append(chain_candidate)
+        chains = unique_chains[: max(3, max_rows // 2)]
     if chains:
         tree = Tree("[bold red]Multi-Hop AI Attack Chains[/bold red]")
         for chain in chains:
@@ -153,6 +179,8 @@ def render_terminal_report(
     seen_rules: set[str] = set()
     shown = 0
     for finding in active:
+        if shown >= max_patches:
+            break
         if finding.rule_id in seen_rules or not finding.remediation.patch_snippet:
             continue
         seen_rules.add(finding.rule_id)
