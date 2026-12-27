@@ -4,10 +4,9 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-0969DA)](https://sarifweb.azurewebsites.net/)
-[![OWASP LLM & MITRE ATLAS](https://img.shields.io/badge/frameworks-OWASP%20LLM%20%7C%20MITRE%20ATLAS-6F42C1)](#rule-catalog-40-rules)
+[![Version](https://img.shields.io/badge/version-2.0.0-6F42C1)](https://github.com/cyberlynxxx/infera/releases)
 
-**Infera** is a 100% offline, deterministic static security scanner engineered specifically for **Cloud AI, MLOps & LLM infrastructure** (AWS Bedrock, AWS SageMaker, GCP Vertex AI, Azure OpenAI/AI Services, Vector Databases, Kubernetes GPU workloads, Docker Compose, and GitHub Actions CI/CD OIDC pipelines).
-It parses real IaC and workflow configs with cross-file Terraform variable resolution into a **Cross-Resource Dependency Graph** to detect multi-hop attack chains, enforce custom YAML organization policies, render interactive offline HTML attack graphs, emit **SARIF 2.1.0**, and generate `git apply`-ready unified diffs.
+**Infera v2.0.0** is an enterprise, **100% offline**, deterministic static security platform for **Cloud, IaC, MLOps & Agentic AI infrastructure** — featuring **60 built-in rules**, **10 cross-domain attack chains**, **Blast Radius & Chokepoint remediation ROI**, **5-framework compliance auditing**, **Enterprise Baselines & Git-Diff PR scanning**, **Safe Auto-Fix with rollback**, and an **offline 4-tab HTML Attack-Graph Dashboard**.
 
 ![Infera Terminal Output](docs/demo.svg)
 
@@ -17,139 +16,89 @@ It parses real IaC and workflow configs with cross-file Terraform variable resol
 # Install directly from GitHub (PyPI package `infera-sec` planned for v1.0)
 pip install git+https://github.com/cyberlynxxx/infera.git
 
-# Scan a repository with built-in 40 rules + custom org policies
-infera scan . --rules-dir examples/custom_rules
+# Full scan with Blast Radius score, Chokepoints & Attack Chains
+infera scan examples/ --rules-dir examples/custom_rules
 
-# Generate an interactive offline HTML attack-graph report
-infera scan examples/ --format html --output infera-report.html
+# Interactive 100% offline 4-tab HTML Attack-Graph Dashboard
+infera scan examples/ --format html --output infera-v2-report.html
 
-# Preview git-apply-compatible remediation diffs
-infera scan examples/ --format diff
+# Compliance audit across OWASP LLM, MITRE ATLAS, NIST AI RMF, EU AI Act & ISO 42001
+infera compliance examples/ --framework all --format terminal
 
-# Resolve Terraform variables using an explicit .tfvars file
-infera scan infra/ --var-file infra/prod.tfvars
+# Preview or apply surgical auto-remediations (with re-parse rollback safety)
+infera fix examples/vulnerable_aws_rag/ --dry-run
+infera fix path/to/infra/ --apply
 
-# List all 40 built-in rules
+# Baseline legacy findings and fail CI only on new regressions
+infera baseline create . --output .infera-baseline.json
+infera scan . --baseline .infera-baseline.json --git-diff origin/main
+
+# List all 60 built-in rules
 infera rules
-```
-
-## Key Enterprise Capabilities (v0.2.0)
-
-- **Cross-File Terraform Expression & Variable Resolver:** Loads `variable` defaults, `locals` chains, `terraform.tfvars`, `*.auto.tfvars`, and `--var-file` overrides obeying Terraform precedence; evaluates interpolations and conditional ternaries while preserving resource references for graph linking and avoiding false positives on unresolved external inputs.
-- **Custom Policy-as-Code YAML Rules (`--rules-dir`):** Author org-specific compliance rules in pure YAML (`all_of`, `any_of`, `none_of`, dot-path traversal, `exists`/`equals`/`contains`/`regex`/`in` operators) with strict Pydantic validation. Configure globally via `custom_rules_dirs` in `.infera.yml`.
-- **Cross-Domain CI/CD-to-Cloud AI Attack Graph:** Parses `.github/workflows/*.yml` and correlates GitHub Actions OIDC `role-to-assume` ARNs and GCP Workload Identity accounts directly with Terraform IAM roles and AI resources.
-- **Offline Interactive HTML Attack-Graph Report (`--format html`):** Single-file, zero-CDN dark security dashboard featuring KPI cards, OWASP LLM / MITRE ATLAS coverage, interactive clickable SVG attack-path graph with node inspector, filterable findings table, and copy-to-clipboard remediation patches.
-- **Unified Diff Remediation Output (`--format diff`):** Generates deterministic `git apply`-compatible patches for safe single-attribute Terraform/YAML fixes and lists complex multi-block changes as manual guidance.
-
-## GitHub Actions Integration
-
-```yaml
-name: AI Infrastructure Security
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-
-permissions:
-  contents: read
-  security-events: write
-
-jobs:
-  infera:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install and scan with Infera
-        run: |
-          pip install git+https://github.com/cyberlynxxx/infera.git
-          infera scan . --format sarif --output infera.sarif --fail-on high
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: infera.sarif
 ```
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A["Terraform + .tfvars / tfplan.json / K8s / Compose / IAM JSON / GitHub Actions"] --> B["Structured Parsers + TF Resolver"]
-    B --> C["Normalized ResourceNodes"]
-    C --> D["Cross-Resource Graph Builder"]
-    D --> E["34 Resource Rules + 6 Attack Chain Rules + Custom YAML Rules"]
-    E --> F["Governance & Expiring Suppressions"]
-    F --> G["Terminal / SARIF 2.1.0 / JSON / Markdown / HTML / Diff"]
+    A["Terraform + .tfvars + Modules + .tfstate | Helm | CloudFormation | K8s | Compose | GitHub Actions | MCP/Agentic"] --> B["Offline Structured Parsers"]
+    B --> C["Cross-Domain Infrastructure Graph"]
+    C --> D["50 Resource Rules + 10 Attack Chains + Custom YAML Rules"]
+    D --> E["Blast Radius & Chokepoints | Baselines & Git-Diff | 5-Framework Compliance | Safe Auto-Fix"]
+    E --> F["Terminal / SARIF 2.1.0 / JSON / Markdown / Offline HTML v2.0 / Unified Diff"]
 ```
 
-## Rule Catalog (40 Rules)
+## Supported Formats (Zero External Binaries Required)
 
-Every built-in rule maps to **OWASP Top 10 for LLM Applications** and **MITRE ATLAS**, provides actionable remediation steps and patch snippets, and is verified against both True Positive and True Negative fixtures.
+- **Terraform:** `.tf`, `tfplan.json`, cross-file `variables.tf`/`locals.tf`/`*.tfvars`/`--var-file`, recursive local `module` traversal with cycle detection, `terraform { backend }` checks, and `*.tfstate` secret scanning.
+- **Helm Charts:** Offline Go-template rendering (`Chart.yaml`, `values.yaml`, `--values`, `templates/*.yaml`) supporting `.Values`, `default`, `quote`, `if/else/end`, `toYaml | nindent`.
+- **AWS CloudFormation & SAM:** YAML/JSON with intrinsic tags (`!Ref`, `!GetAtt`, `!Sub`, `!Join`, `!FindInMap`), normalized into canonical AWS AI/IAM/S3 nodes.
+- **Kubernetes & Docker Compose:** Multi-doc manifests, GPU/LLM workloads, Vector DBs, and MLOps control planes.
+- **GitHub Actions CI/CD:** Workflow triggers (`pull_request_target`), OIDC role correlation to Terraform IAM, action SHA pinning, and secret hygiene.
+- **Agentic AI & MCP:** `mcp.json`, `claude_desktop_config.json`, `litellm_config.yaml`, `dify*.yaml`, `open-webui*.yaml`, `agents.yaml`.
+
+## Rule Catalog (60 Built-in Rules)
 
 | Domain | Rule IDs | Count | Key Coverage |
 | :--- | :--- | :---: | :--- |
-| **AWS AI** | `INF-AWS-001` .. `INF-AWS-010` | 10 | SageMaker notebook/domain/endpoint security, Bedrock invocation logging, agent guardrails, guardrail PII/content filters, Knowledge Base encryption, wildcard AI IAM policies, AI S3 public-access block & KMS |
-| **GCP Vertex AI** | `INF-GCP-001` .. `INF-GCP-005` | 5 | Workbench/notebook public IP & default Compute Engine SA, Vertex AI endpoint/index CMEK & private peering, public/non-uniform AI GCS buckets, Shielded VM settings |
-| **Azure AI** | `INF-AZR-001` .. `INF-AZR-005` | 5 | OpenAI/AIServices public network access, static local API key auth, CMK encryption, Azure ML workspace HBI & isolated image builds, outbound egress restrictions |
-| **K8s & LLM Runtimes** | `INF-K8S-001` .. `INF-K8S-003` | 3 | Publicly exposed Ollama/vLLM/TGI/LiteLLM/Ray/Triton runtimes, privileged/root/`hostNetwork`/sensitive `hostPath` pods, hardcoded AI provider API keys |
-| **Vector Databases** | `INF-VDB-001` .. `INF-VDB-003` | 3 | Public unauthenticated Qdrant/Milvus/Weaviate/Chroma/pgvector, OpenSearch Serverless public/AWS-owned key policies, missing TLS in transit |
-| **MLOps & GPU** | `INF-MLO-001` .. `INF-MLO-004` | 4 | Unpinned HF model revisions & `:latest` ML tags, unsafe deserialization (`trust_remote_code`/`ALLOW_PICKLE`), exposed Ray/MLflow/Jupyter/Gradio/ComfyUI control planes, missing GPU/memory limits |
-| **CI/CD & OIDC** | `INF-CICD-001` .. `INF-CICD-004` | 4 | `pull_request_target` + Cloud OIDC / untrusted checkout, overly broad GitHub OIDC IAM trust `sub` conditions, unpinned GitHub Actions, `write-all` / secret leaks |
-| **Attack Chains** | `INF-CHN-001` .. `INF-CHN-006` | 6 | Cross-resource multi-hop graph detections (see below) |
+| **AWS AI** | `INF-AWS-001` .. `INF-AWS-013` | 13 | SageMaker notebooks/domains/endpoints/lifecycle scripts/models/feature groups, Bedrock logging/agents/KBs/guardrails/fine-tuning, wildcard IAM, AI S3 public-access block & KMS |
+| **GCP Vertex AI** | `INF-GCP-001` .. `INF-GCP-007` | 7 | Workbench/notebook public IP & SA, endpoints/indexes/tensorboards/metadata stores/featurestores/datasets CMEK & VPC, AI GCS buckets, Shielded VM |
+| **Azure AI** | `INF-AZR-001` .. `INF-AZR-008` | 8 | OpenAI/AIServices network/auth/CMK/egress/RAI policies, ML workspaces & compute instances, Azure AI Search RAG exposure |
+| **K8s & LLM Runtimes** | `INF-K8S-001` .. `INF-K8S-003` | 3 | Exposed inference runtimes, privileged/root/`hostNetwork`/`hostPath` pods, hardcoded AI provider secrets |
+| **Vector Databases** | `INF-VDB-001` .. `INF-VDB-003` | 3 | Public unauthenticated vector DBs, OpenSearch Serverless policies, missing TLS in transit |
+| **MLOps & GPU** | `INF-MLO-001` .. `INF-MLO-004` | 4 | Unpinned HF revisions & `:latest` ML images, `trust_remote_code`/pickle deserialization, exposed Ray/MLflow/Jupyter/Gradio/ComfyUI, missing GPU/memory limits |
+| **CI/CD & OIDC** | `INF-CICD-001` .. `INF-CICD-004` | 4 | `pull_request_target` + OIDC, broad GitHub OIDC IAM trust `sub`, unpinned Actions, `write-all` / secret leaks |
+| **Agentic AI & MCP** | `INF-AGT-001` .. `INF-AGT-005` | 5 | Unauth/non-TLS remote MCP servers, unrestricted shell/root tools, hardcoded MCP secrets, unauth LiteLLM/OpenWebUI/Dify gateways, unrestricted code-exec/fetch tools |
+| **State, Backends & CFN** | `INF-STF-001` .. `INF-STF-003` | 3 | Plaintext secrets in `.tfstate`, unencrypted remote TF backends, CloudFormation secret params missing `NoEcho: true` |
+| **Attack Chains** | `INF-CHN-001` .. `INF-CHN-010` | 10 | Multi-hop cross-domain graph detections (see below) |
 
-## Cross-Resource Attack Chains (6 Chains)
+## Cross-Domain Attack Chains (10 Chains)
 
-| Rule ID | Severity | Attack Path | Impact |
-| :--- | :---: | :--- | :--- |
-| `INF-CHN-001` | CRITICAL | Public Notebook → Over-Privileged IAM Role / SA → Training or RAG Bucket | Single compromised notebook enables bulk model/RAG data theft or poisoning. |
-| `INF-CHN-002` | CRITICAL | Unprotected Bedrock Agent (no guardrails) → Broad Tool Execution Role | Prompt injection escalates directly into unauthorized Lambda or S3 mutations. |
-| `INF-CHN-003` | CRITICAL | Public Unauthenticated Vector DB (no TLS) ↔ LLM/RAG Service (or Bedrock KB + public OpenSearch Serverless) | External attackers can poison RAG context and intercept embeddings in transit. |
-| `INF-CHN-004` | CRITICAL | Public LLM Inference/Proxy Service + Hardcoded AI Provider API Keys | Immediate credential abuse and financial DoS (model/API jacking). |
-| `INF-CHN-005` | CRITICAL | Untrusted `pull_request_target` GitHub Workflow → Broad Terraform OIDC Role → Cloud AI/S3/Bedrock | Fork PRs hijack cloud AI credentials and mutate models or RAG data. |
-| `INF-CHN-006` | CRITICAL | Public MLOps/LLM Service → Unsafe Deserialization (`trust_remote_code`) → Privileged Container | Unauthenticated model-loading RCE escalates directly to host breakout. |
+1. `INF-CHN-001` — Public Notebook → Over-Privileged Role / SA → Training or RAG Bucket
+2. `INF-CHN-002` — Unprotected Bedrock Agent → Broad Tool Execution Role
+3. `INF-CHN-003` — Public Unauthenticated Vector DB (no TLS) ↔ LLM/RAG Service
+4. `INF-CHN-004` — Public LLM Inference/Proxy Service + Hardcoded AI Provider API Keys
+5. `INF-CHN-005` — Untrusted `pull_request_target` GitHub Workflow → Broad Terraform OIDC Role → Cloud AI
+6. `INF-CHN-006` — Public MLOps/LLM Service → Unsafe Deserialization → Privileged Container
+7. `INF-CHN-007` — Public AI Gateway/UI → Unauth/Over-Privileged MCP Server → Local/Cloud Pivot
+8. `INF-CHN-008` — Plaintext `.tfstate` Secrets + Unencrypted Backend → Cloud AI Takeover
+9. `INF-CHN-009` — CloudFormation Public AI Stack → Over-Privileged IAM Role → S3 RAG Bucket
+10. `INF-CHN-010` — Helm Public LLM Runtime → Unauthenticated Vector DB
 
-## Governance & `.infera.yml`
-
-```yaml
-fail_on: high
-strict_suppressions: true
-
-exclude_paths:
-  - "**/.terraform/**"
-  - "**/node_modules/**"
-
-disabled_rules: []
-
-custom_rules_dirs:
-  - examples/custom_rules
-
-suppressions:
-  - rule_id: INF-AZR-002
-    resource: azurerm_cognitive_account.openai
-    reason: "Entra ID migration tracked in SEC-104"
-    expires: 2027-06-30
-```
-
-## CLI Reference & Exit Codes
+## CLI Reference
 
 | Command | Purpose |
 | :--- | :--- |
-| `infera scan <path>` | Scan a directory or file (`--format [terminal\|sarif\|json\|markdown\|html\|diff]`, `--output`, `--severity`, `--fail-on`, `--config`, `--exclude`, `--rules-dir`, `--var-file`, `--include-chains/--no-chains`). |
-| `infera rules` | Display all 40 built-in rules (plus optional `--rules-dir`, filterable by `--provider` and `--severity`). |
-| `infera init` | Create a starter `.infera.yml` file. |
-| `infera version` | Print version and loaded rule count. |
+| `infera scan <path>` | Scan with `--format [terminal\|sarif\|json\|markdown\|html\|diff]`, `--output`, `--severity`, `--fail-on`, `--config`, `--exclude`, `--rules-dir`, `--var-file`, `--values`, `--baseline`, `--git-diff`, `--chokepoints/--no-chokepoints`, `--workers`, `--include-chains/--no-chains`. |
+| `infera baseline create <path>` | Write `.infera-baseline.json` with line-shift-resilient SHA-256 fingerprints. |
+| `infera compliance <path>` | Evaluate `all\|owasp\|atlas\|nist\|eu-ai-act\|iso42001` in `terminal\|json\|markdown\|html`. |
+| `infera fix <path>` | `--dry-run` (default) or `--apply` surgical fixes with automatic re-parse rollback verification. |
+| `infera rules` | List all 60 built-in rules (plus optional `--rules-dir`, filterable by `--provider` and `--severity`). |
+| `infera init` | Create a starter `.infera.yml` governance file. |
+| `infera version` | Print version (`2.0.0`) and loaded rule count (`60`). |
 
-| Exit Code | Meaning |
-| :---: | :--- |
-| `0` | Scan completed with zero unsuppressed findings meeting or exceeding `--fail-on`. |
-| `1` | One or more unsuppressed findings met or exceeded `--fail-on`. |
-| `2` | Invalid arguments, malformed `.infera.yml`, invalid custom YAML rule, or missing target path. |
+## License & Security
 
-## Security & Contributing
-
-- **Vulnerability Disclosure:** See [SECURITY.md](SECURITY.md).
-- **Contributing & Adding Rules:** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Vulnerability Disclosure:** [SECURITY.md](SECURITY.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **License:** [MIT](LICENSE) — Copyright (c) 2026 Youness Moufleh.

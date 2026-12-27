@@ -186,6 +186,50 @@ INF_GCP_005 = RuleMetadata(
 )
 
 
+INF_GCP_006 = RuleMetadata(
+    rule_id="INF-GCP-006",
+    title="Vertex AI Tensorboard or Metadata Store Missing CMEK Encryption",
+    severity=Severity.HIGH,
+    provider=CloudProvider.GCP,
+    target_types=["google_vertex_ai_tensorboard", "google_vertex_ai_metadata_store"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A Vertex AI Tensorboard or Metadata Store omits `encryption_spec.kms_key_name`, "
+        "storing experiment telemetry, evaluation metrics, and lineage artifacts without "
+        "customer-managed encryption keys."
+    ),
+    remediation=RemediationPatch(
+        steps=["Configure `encryption_spec { kms_key_name = ... }` using a Cloud KMS key."],
+        patch_snippet=(
+            "encryption_spec {\n"
+            "  kms_key_name = google_kms_crypto_key.vertex.id\n"
+            "}"
+        ),
+    ),
+)
+
+INF_GCP_007 = RuleMetadata(
+    rule_id="INF-GCP-007",
+    title="Vertex AI Featurestore or Dataset Missing CMEK Encryption",
+    severity=Severity.HIGH,
+    provider=CloudProvider.GCP,
+    target_types=["google_vertex_ai_featurestore", "google_vertex_ai_dataset"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A Vertex AI Featurestore or Dataset omits `encryption_spec.kms_key_name`, "
+        "leaving training datasets and ML features encrypted only with default Google-managed keys."
+    ),
+    remediation=RemediationPatch(
+        steps=["Configure `encryption_spec { kms_key_name = ... }` using a Cloud KMS key."],
+        patch_snippet=(
+            "encryption_spec {\n"
+            "  kms_key_name = google_kms_crypto_key.vertex.id\n"
+            "}"
+        ),
+    ),
+)
+
+
 def _eval_gcp_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if is_gcp_notebook_public(node):
         return [
@@ -322,10 +366,26 @@ def _eval_gcp_005(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
     return []
 
 
+def _eval_gcp_006(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    enc = unwrap_single_block(node.attributes.get("encryption_spec"))
+    if enc is None or not as_str(enc.get("kms_key_name")):
+        return [_make_finding(INF_GCP_006, node, "missing encryption_spec.kms_key_name")]
+    return []
+
+
+def _eval_gcp_007(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    enc = unwrap_single_block(node.attributes.get("encryption_spec"))
+    if enc is None or not as_str(enc.get("kms_key_name")):
+        return [_make_finding(INF_GCP_007, node, "missing encryption_spec.kms_key_name")]
+    return []
+
+
 def register_gcp_ai_rules(registry: RuleRegistry) -> None:
-    """Register all GCP Vertex AI rules (INF-GCP-001 .. INF-GCP-005)."""
+    """Register all GCP Vertex AI rules (INF-GCP-001 .. INF-GCP-007)."""
     registry.register_rule(INF_GCP_001, _eval_gcp_001)
     registry.register_rule(INF_GCP_002, _eval_gcp_002)
     registry.register_rule(INF_GCP_003, _eval_gcp_003)
     registry.register_rule(INF_GCP_004, _eval_gcp_004)
     registry.register_rule(INF_GCP_005, _eval_gcp_005)
+    registry.register_rule(INF_GCP_006, _eval_gcp_006)
+    registry.register_rule(INF_GCP_007, _eval_gcp_007)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import re
 from typing import Any
 
 from infera.graph.analyzer import (
@@ -353,6 +355,87 @@ INF_AWS_010 = RuleMetadata(
 )
 
 
+INF_AWS_011 = RuleMetadata(
+    rule_id="INF-AWS-011",
+    title="SageMaker Lifecycle Script Executes Unverified Remote Code or chmod 777",
+    severity=Severity.HIGH,
+    provider=CloudProvider.AWS,
+    target_types=["aws_sagemaker_notebook_instance_lifecycle_configuration"],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0010"]),
+    description=(
+        "A SageMaker notebook lifecycle script executes remote shell downloads "
+        "(`curl ... | bash`, `wget ... | sh`), installs packages from plaintext `http://` "
+        "URLs, or weakens host permissions (`chmod 777`)."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Verify downloaded artifacts with SHA-256 checksums over HTTPS instead of piping directly to a shell.",
+            "Replace `chmod 777` with least-privilege permissions and pin pip packages from HTTPS mirrors.",
+        ],
+        patch_snippet=(
+            "# Download and verify checksum before execution:\n"
+            "curl -fsSL https://repo.internal.example/setup.sh -o setup.sh\n"
+            "echo '<sha256>  setup.sh' | sha256sum -c -\n"
+            "bash setup.sh"
+        ),
+    ),
+)
+
+INF_AWS_012 = RuleMetadata(
+    rule_id="INF-AWS-012",
+    title="Bedrock Custom Model / Fine-Tuning Job Missing VPC or KMS Encryption",
+    severity=Severity.HIGH,
+    provider=CloudProvider.AWS,
+    target_types=["aws_bedrock_custom_model", "aws_bedrock_model_customization_job"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A Bedrock fine-tuning job or custom model omits `vpc_config` or "
+        "`custom_model_kms_key_id`, leaving proprietary training datasets and model weights "
+        "unencrypted or exposed outside private VPC boundaries."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Attach `vpc_config` with private subnets and restrictive security groups.",
+            "Set `custom_model_kms_key_id` using a customer-managed AWS KMS key.",
+        ],
+        patch_snippet=(
+            'resource "aws_bedrock_model_customization_job" "secure" {\n'
+            "  custom_model_kms_key_id = aws_kms_key.ml_key.arn\n"
+            "  vpc_config {\n"
+            "    security_group_ids = [aws_security_group.bedrock.id]\n"
+            "    subnet_ids         = [aws_subnet.private_ml.id]\n"
+            "  }\n"
+            "}"
+        ),
+    ),
+)
+
+INF_AWS_013 = RuleMetadata(
+    rule_id="INF-AWS-013",
+    title="SageMaker Feature Group Missing KMS Encryption or Model Lacks Network Isolation",
+    severity=Severity.MEDIUM,
+    provider=CloudProvider.AWS,
+    target_types=["aws_sagemaker_feature_group", "aws_sagemaker_model"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A SageMaker Feature Group omits KMS encryption on its online or offline store, "
+        "or a SageMaker Model leaves `enable_network_isolation = false` (or omitted), "
+        "allowing outbound egress from model containers."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Configure `security_config { kms_key_id = ... }` on Feature Group stores.",
+            "Set `enable_network_isolation = true` on `aws_sagemaker_model`.",
+        ],
+        patch_snippet=(
+            'resource "aws_sagemaker_model" "secure" {\n'
+            "  enable_network_isolation = true\n"
+            "}"
+        ),
+    ),
+)
+
+
 def _eval_aws_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if is_sagemaker_notebook_public(node):
         raw = as_str(node.attributes.get("direct_internet_access"))
@@ -680,8 +763,84 @@ def _eval_aws_010(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
     return []
 
 
+_UNSAFE_LIFECYCLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("curl piped to shell", re.compile(r"curl\b[^\n|]*\|\s*(?:ba)?sh\b", re.IGNORECASE)),
+    ("wget piped to shell", re.compile(r"wget\b[^\n|]*\|\s*(?:ba)?sh\b", re.IGNORECASE)),
+    ("pip install over plaintext HTTP", re.compile(r"pip3?\s+install\b[^\n]*http://", re.IGNORECASE)),
+    ("world-writable chmod 777", re.compile(r"\bchmod\s+(?:-R\s+)?777\b", re.IGNORECASE)),
+]
+
+
+def _decode_maybe_base64(text: str) -> str:
+    stripped = text.strip()
+    if "\n" in stripped or " " in stripped or len(stripped) < 16:
+        return stripped
+    try:
+        decoded = base64.b64decode(stripped, validate=True).decode("utf-8", errors="ignore")
+        if decoded and any(ch.isalpha() for ch in decoded):
+            return decoded
+    except Exception:
+        pass
+    return stripped
+
+
+def _eval_aws_011(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    scripts: list[str] = []
+    for key in ("on_create", "on_start"):
+        raw = as_str(node.attributes.get(key))
+        if raw:
+            scripts.append(_decode_maybe_base64(raw))
+    issues: list[str] = []
+    for script in scripts:
+        for label, pat in _UNSAFE_LIFECYCLE_PATTERNS:
+            if pat.search(script) and label not in issues:
+                issues.append(label)
+    if issues:
+        return [_make_finding(INF_AWS_011, node, "; ".join(issues))]
+    return []
+
+
+def _eval_aws_012(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    issues: list[str] = []
+    if not as_str(node.attributes.get("custom_model_kms_key_id")):
+        issues.append("missing custom_model_kms_key_id")
+    if unwrap_single_block(node.attributes.get("vpc_config")) is None:
+        issues.append("missing vpc_config")
+    if issues:
+        return [_make_finding(INF_AWS_012, node, "; ".join(issues))]
+    return []
+
+
+def _eval_aws_013(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    if node.resource_type == "aws_sagemaker_model":
+        if as_bool(node.attributes.get("enable_network_isolation"), default=False) is not True:
+            return [
+                _make_finding(
+                    INF_AWS_013,
+                    node,
+                    "enable_network_isolation is false or omitted on SageMaker model",
+                )
+            ]
+        return []
+
+    issues: list[str] = []
+    online = unwrap_single_block(node.attributes.get("online_store_config"))
+    if online is not None:
+        sec = unwrap_single_block(online.get("security_config"))
+        if sec is None or not as_str(sec.get("kms_key_id")):
+            issues.append("online_store_config missing security_config.kms_key_id")
+    offline = unwrap_single_block(node.attributes.get("offline_store_config"))
+    if offline is not None:
+        s3 = unwrap_single_block(offline.get("s3_storage_config"))
+        if s3 is None or not as_str(s3.get("kms_key_id")):
+            issues.append("offline_store_config missing s3_storage_config.kms_key_id")
+    if issues:
+        return [_make_finding(INF_AWS_013, node, "; ".join(issues))]
+    return []
+
+
 def register_aws_ai_rules(registry: RuleRegistry) -> None:
-    """Register all AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-010)."""
+    """Register all AWS AI infrastructure rules (INF-AWS-001 .. INF-AWS-013)."""
     registry.register_rule(INF_AWS_001, _eval_aws_001)
     registry.register_rule(INF_AWS_002, _eval_aws_002)
     registry.register_rule(INF_AWS_003, _eval_aws_003)
@@ -692,3 +851,6 @@ def register_aws_ai_rules(registry: RuleRegistry) -> None:
     registry.register_rule(INF_AWS_008, _eval_aws_008)
     registry.register_rule(INF_AWS_009, _eval_aws_009)
     registry.register_rule(INF_AWS_010, _eval_aws_010)
+    registry.register_rule(INF_AWS_011, _eval_aws_011)
+    registry.register_rule(INF_AWS_012, _eval_aws_012)
+    registry.register_rule(INF_AWS_013, _eval_aws_013)

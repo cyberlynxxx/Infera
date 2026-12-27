@@ -1,4 +1,4 @@
-"""Rich terminal reporter with findings table, attack-chain tree, and patch preview."""
+"""Rich terminal reporter with Blast Radius score, Chokepoints, attack-chain tree, and patch preview."""
 
 from __future__ import annotations
 
@@ -25,29 +25,50 @@ def render_terminal_report(
     console: Console | None = None,
     *,
     max_patches: int = 5,
+    show_chokepoints: bool = True,
 ) -> str:
     """Render a clean, Windows-safe Rich terminal report and return its text."""
     capture_console = console or Console(record=True, width=120, legacy_windows=True)
 
     active = result.active_findings
     suppressed = result.suppressed_findings
+    baselined = result.baselined_findings
     counts: dict[Severity, int] = {sev: 0 for sev in Severity}
     for f in active:
         counts[f.severity] += 1
 
+    br = result.blast_radius
+    br_color = "bold red" if br.score >= 80 else ("red" if br.score >= 60 else ("yellow" if br.score >= 40 else "green"))
+    diff_line = ""
+    if result.git_diff is not None:
+        sign = "+" if result.git_diff.blast_radius_delta >= 0 else ""
+        diff_line = (
+            f"\nGit Diff ({result.git_diff.base_ref}): "
+            f"{len(result.git_diff.changed_files)} changed files | "
+            f"Touched findings: {result.git_diff.touched_findings} | "
+            f"Blast Radius Delta: {sign}{result.git_diff.blast_radius_delta}"
+        )
+
     header = (
-        f"[bold]Infera Offline AI Security Scan[/bold]\n"
-        f"Files scanned: {result.scanned_files} | "
+        f"[bold]Infera Offline Cloud & AI Security Platform[/bold]\n"
+        f"Files: {result.scanned_files} | "
         f"Resources: {result.resource_count} | "
-        f"Graph edges: {result.edge_count} | "
-        f"Rules loaded: {result.rule_count}\n"
-        f"Active findings: [bold]{len(active)}[/bold] "
+        f"Edges: {result.edge_count} | "
+        f"Rules: {result.rule_count} | "
+        f"Elapsed: {result.elapsed_ms} ms\n"
+        f"Blast Radius Score: [{br_color}]{br.score}/100 (Grade {br.grade})[/{br_color}] | "
+        f"Entry Points: {br.entry_point_count} | "
+        f"Pivots: {br.pivot_count} | "
+        f"Crown Jewels: {br.crown_jewel_count}\n"
+        f"Active: [bold]{len(active)}[/bold] "
         f"([bold red]CRITICAL: {counts[Severity.CRITICAL]}[/bold red], "
         f"[red]HIGH: {counts[Severity.HIGH]}[/red], "
         f"[yellow]MEDIUM: {counts[Severity.MEDIUM]}[/yellow], "
         f"[cyan]LOW: {counts[Severity.LOW]}[/cyan]) | "
         f"Suppressed: {len(suppressed)} | "
+        f"Baselined: {len(baselined)} | "
         f"Attack chains: {len(result.attack_chain_findings)}"
+        f"{diff_line}"
     )
     capture_console.print(Panel(header, border_style="blue", box=box.ASCII))
 
@@ -55,6 +76,27 @@ def render_terminal_report(
         capture_console.print(f"[yellow][WARN][/yellow] {warning}")
     for err in result.parse_errors:
         capture_console.print(f"[red][PARSE ERROR][/red] {err}")
+
+    if show_chokepoints and br.chokepoints:
+        cp_table = Table(
+            title="Top Chokepoints (Remediation ROI)",
+            box=box.ASCII,
+            show_lines=False,
+        )
+        cp_table.add_column("Rank", width=5)
+        cp_table.add_column("Chokepoint Node", overflow="fold")
+        cp_table.add_column("Role", width=12)
+        cp_table.add_column("Chains Broken", width=14)
+        cp_table.add_column("Path Reduction", width=15)
+        for idx, cp in enumerate(br.chokepoints, start=1):
+            cp_table.add_row(
+                f"#{idx}",
+                cp.node_address,
+                cp.node_role.value,
+                f"{cp.chains_broken}/{cp.total_chains}",
+                f"{cp.reduction_pct:.0f}%",
+            )
+        capture_console.print(cp_table)
 
     if not active:
         capture_console.print("[bold green]PASS: No unsuppressed findings detected.[/bold green]")
@@ -93,7 +135,6 @@ def render_terminal_report(
                 branch.add(edge_desc)
         capture_console.print(tree)
 
-    # Show deduplicated remediation patch previews for top highest-severity rules.
     seen_rules: set[str] = set()
     shown = 0
     for finding in active:

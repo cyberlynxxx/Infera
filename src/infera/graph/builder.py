@@ -87,6 +87,8 @@ class GraphBuilder:
         self._link_gcp_iam_and_buckets(graph)
         self._link_bedrock_knowledge_bases(graph)
         self._link_github_actions_oidc(graph)
+        self._link_agentic_mcp(graph)
+        self._link_tfstate_and_backends(graph)
         self._link_kubernetes_resources(graph)
         self._link_docker_compose_services(graph)
         return graph
@@ -546,3 +548,60 @@ class GraphBuilder:
                                     label="oidc workload identity",
                                 )
                             )
+
+    def _link_agentic_mcp(self, graph: InfrastructureGraph) -> None:
+        mcp_nodes = graph.get_by_type("agentic_mcp_server")
+        if not mcp_nodes:
+            return
+        gateways = [
+            n
+            for n in graph.nodes.values()
+            if n.resource_type in {"agentic_gateway", "docker_compose_service", "k8s_deployment", "k8s_pod"}
+            and any(
+                tok in f"{n.name} {n.attributes.get('image', '')}".lower()
+                for tok in ("litellm", "open-webui", "openwebui", "dify", "langserve", "agent", "gateway")
+            )
+        ]
+        for gw in gateways:
+            gw_scope = str(gw.metadata.get("scope", "."))
+            for mcp in mcp_nodes:
+                mcp_scope = str(mcp.metadata.get("scope", "."))
+                if gw_scope == mcp_scope or mcp.name.lower() in str(gw.attributes).lower():
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=gw.id,
+                            target_id=mcp.id,
+                            edge_type=EdgeType.CONNECTS_TO,
+                            label="invokes mcp tool",
+                        )
+                    )
+
+    def _link_tfstate_and_backends(self, graph: InfrastructureGraph) -> None:
+        states = graph.get_by_type("terraform_state")
+        backends = graph.get_by_type("terraform_backend")
+        for st in states:
+            st_scope = str(st.metadata.get("scope", "."))
+            for bk in backends:
+                if str(bk.metadata.get("scope", ".")) == st_scope:
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=st.id,
+                            target_id=bk.id,
+                            edge_type=EdgeType.REFERENCES,
+                            label="stored in backend",
+                        )
+                    )
+            for node in graph.nodes.values():
+                if (
+                    node.id != st.id
+                    and str(node.metadata.get("scope", ".")) == st_scope
+                    and node.resource_type.startswith(("aws_", "google_", "azurerm_"))
+                ):
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=st.id,
+                            target_id=node.id,
+                            edge_type=EdgeType.REFERENCES,
+                            label="tracks resource",
+                        )
+                    )

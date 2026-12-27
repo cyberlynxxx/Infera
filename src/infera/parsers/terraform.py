@@ -20,6 +20,11 @@ from infera.parsers.hcl_normalizer import (
     normalize_hcl_attributes,
     unquote_hcl_string,
 )
+from infera.parsers.tf_modules import (
+    extract_local_modules,
+    prefix_module_nodes,
+    resolve_local_module_dir_safe,
+)
 from infera.parsers.tf_resolver import TerraformContext, TerraformResolver
 
 
@@ -75,8 +80,77 @@ class TerraformParser(BaseParser):
 
         if path.suffix.lower() == ".json":
             return self._parse_plan_json(content, rel_path, scope)
-        ctx = self.resolver.build_context(path.resolve().parent)
-        return self._parse_hcl(content, rel_path, scope, ctx=ctx)
+        module_dir = path.resolve().parent
+        ctx = self.resolver.build_context(module_dir)
+        nodes = self._parse_hcl(content, rel_path, scope, ctx=ctx)
+
+        # Follow local Terraform modules with cycle protection.
+        visited: set[Path] = {module_dir}
+        for mod_name, target_dir, caller_inputs in extract_local_modules(
+            content, module_dir, ctx, self.resolver
+        ):
+            if not resolve_local_module_dir_safe(target_dir, visited):
+                continue
+            child_nodes = self._parse_local_module(
+                target_dir,
+                caller_inputs=caller_inputs,
+                root_dir=root_dir,
+                visited=visited,
+            )
+            nodes.extend(prefix_module_nodes(child_nodes, f"module.{mod_name}", scope))
+        return nodes
+
+    def _parse_local_module(
+        self,
+        module_dir: Path,
+        *,
+        caller_inputs: dict[str, Any],
+        root_dir: Path | None,
+        visited: set[Path],
+    ) -> list[ResourceNode]:
+        resolved_dir = module_dir.resolve()
+        if resolved_dir in visited:
+            return []
+        visited = {*visited, resolved_dir}
+
+        base_ctx = self.resolver.build_context(resolved_dir, var_files=[])
+        merged_vars = {**base_ctx.variables, **caller_inputs}
+        mod_ctx = base_ctx.model_copy(update={"variables": merged_vars, "locals_map": {}})
+        # Re-resolve child locals using caller-supplied inputs.
+        for _ in range(6):
+            changed = False
+            for lname, raw_val in mod_ctx.raw_locals.items():
+                resolved = self.resolver.resolve_value(raw_val, mod_ctx)
+                if mod_ctx.locals_map.get(lname) != resolved:
+                    mod_ctx.locals_map[lname] = resolved
+                    changed = True
+            if not changed:
+                break
+
+        nodes: list[ResourceNode] = []
+        for tf_file in sorted(resolved_dir.glob("*.tf")):
+            if not tf_file.is_file():
+                continue
+            try:
+                content = tf_file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            rel_path = to_posix_relpath(tf_file, root_dir)
+            scope = make_scope(rel_path)
+            nodes.extend(self._parse_hcl(content, rel_path, scope, ctx=mod_ctx))
+            for sub_name, sub_dir, sub_inputs in extract_local_modules(
+                content, resolved_dir, mod_ctx, self.resolver
+            ):
+                if not resolve_local_module_dir_safe(sub_dir, visited):
+                    continue
+                sub_nodes = self._parse_local_module(
+                    sub_dir,
+                    caller_inputs=sub_inputs,
+                    root_dir=root_dir,
+                    visited=visited,
+                )
+                nodes.extend(prefix_module_nodes(sub_nodes, f"module.{sub_name}", scope))
+        return nodes
 
     def _parse_hcl(
         self,
@@ -169,6 +243,50 @@ class TerraformParser(BaseParser):
                                 end_line=end_line,
                             ),
                             metadata={"scope": scope, "block_kind": "data"},
+                        )
+                    )
+
+        # Parse `terraform { backend "<type>" { ... } }` blocks for INF-STF-002.
+        for tf_block in parsed.get("terraform", []):
+            if not isinstance(tf_block, dict):
+                continue
+            for backend_entry in tf_block.get("backend", []):
+                if not isinstance(backend_entry, dict):
+                    continue
+                for raw_btype, raw_attrs in backend_entry.items():
+                    if not isinstance(raw_attrs, dict):
+                        continue
+                    btype = unquote_hcl_string(str(raw_btype))
+                    attrs = normalize_hcl_attributes(raw_attrs)
+                    if ctx is not None:
+                        attrs = self.resolver.resolve_value(attrs, ctx)
+                    attrs["backend_type"] = btype
+                    start_line, end_line = resolve_hcl_block_lines(
+                        content, "backend", btype, ""
+                    )
+                    # Locate exact backend line cleanly.
+                    for idx, line in enumerate(content.splitlines(), start=1):
+                        if "backend" in line and f'"{btype}"' in line:
+                            start_line = idx
+                            end_line = max(idx, end_line)
+                            break
+                    address = f"terraform_backend.{btype}"
+                    nodes.append(
+                        ResourceNode(
+                            id=f"{scope}::{address}",
+                            address=address,
+                            resource_type="terraform_backend",
+                            name=btype,
+                            provider=CloudProvider.MULTI,
+                            source=ResourceSource.TERRAFORM,
+                            attributes=attrs,
+                            references=extract_terraform_references(raw_attrs),
+                            location=FileLocation(
+                                file_path=rel_path,
+                                start_line=start_line,
+                                end_line=end_line,
+                            ),
+                            metadata={"scope": scope, "block_kind": "backend"},
                         )
                     )
 

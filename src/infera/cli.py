@@ -12,7 +12,11 @@ from rich.console import Console
 from rich.table import Table
 
 from infera import __version__
+from infera.compliance import FrameworkKey, evaluate_compliance, render_compliance_report
 from infera.config import ConfigError, default_config_yaml, load_config
+from infera.engine.autofix import run_autofix
+from infera.engine.baseline import BaselineError, create_baseline, load_baseline
+from infera.engine.git_diff import GitDiffError, get_git_changed_files
 from infera.engine.runner import ScanRunner
 from infera.models.finding import Severity
 from infera.models.resource import CloudProvider
@@ -29,10 +33,13 @@ from infera.rules.custom_loader import CustomRuleError, load_custom_rules_from_d
 
 app = typer.Typer(
     name="infera",
-    help="Offline deterministic static security scanner for Cloud AI & LLM infrastructure.",
+    help="Offline deterministic static security platform for Cloud, IaC & AI infrastructure.",
     no_args_is_help=True,
     add_completion=False,
 )
+
+baseline_app = typer.Typer(help="Manage enterprise finding baselines.")
+app.add_typer(baseline_app, name="baseline")
 
 
 class OutputFormat(StrEnum):
@@ -42,6 +49,13 @@ class OutputFormat(StrEnum):
     MARKDOWN = "markdown"
     HTML = "html"
     DIFF = "diff"
+
+
+class ComplianceFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
+    MARKDOWN = "markdown"
+    HTML = "html"
 
 
 def _parse_fail_on_option(value: str | None) -> Severity | None:
@@ -107,8 +121,28 @@ def scan_command(
     ] = None,
     var_file: Annotated[
         list[Path] | None,
-        typer.Option("--var-file", help="Terraform .tfvars or .tfvars.json file for variable resolution (repeatable)."),
+        typer.Option("--var-file", help="Terraform .tfvars or .tfvars.json file (repeatable)."),
     ] = None,
+    values: Annotated[
+        list[Path] | None,
+        typer.Option("--values", help="Helm values.yaml override file (repeatable)."),
+    ] = None,
+    baseline_path: Annotated[
+        Path | None,
+        typer.Option("--baseline", help="Path to .infera-baseline.json to suppress legacy findings."),
+    ] = None,
+    git_diff: Annotated[
+        str | None,
+        typer.Option("--git-diff", help="Only fail/report findings touched since git <base_ref>."),
+    ] = None,
+    chokepoints: Annotated[
+        bool,
+        typer.Option("--chokepoints/--no-chokepoints", help="Show Chokepoint remediation ROI table."),
+    ] = True,
+    workers: Annotated[
+        int,
+        typer.Option("--workers", min=1, max=16, help="Concurrent parser worker threads."),
+    ] = 1,
     include_chains: Annotated[
         bool,
         typer.Option("--include-chains/--no-chains", help="Enable cross-resource attack chain analysis."),
@@ -137,6 +171,22 @@ def scan_command(
     else:
         threshold = cfg.fail_on
 
+    baseline = None
+    if baseline_path is not None:
+        try:
+            baseline = load_baseline(baseline_path)
+        except BaselineError as exc:
+            err_console.print(f"[red]Baseline error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
+    changed_files: list[str] | None = None
+    if git_diff is not None:
+        try:
+            changed_files = get_git_changed_files(path, git_diff)
+        except GitDiffError as exc:
+            err_console.print(f"[red]Git diff error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
     registry = build_default_registry()
     all_rule_dirs: list[Path] = []
     base_dir = path if path.is_dir() else path.parent
@@ -160,6 +210,11 @@ def scan_command(
         min_severity=severity,
         include_chains=include_chains,
         var_files=var_file or None,
+        helm_values=values or None,
+        baseline=baseline,
+        git_diff_base=git_diff,
+        git_changed_files=changed_files,
+        workers=workers,
     )
 
     if output_format is OutputFormat.SARIF:
@@ -175,10 +230,10 @@ def scan_command(
     else:
         if output is None:
             console = Console(legacy_windows=True)
-            render_terminal_report(result, console=console)
+            render_terminal_report(result, console=console, show_chokepoints=chokepoints)
             rendered = ""
         else:
-            rendered = render_terminal_report(result)
+            rendered = render_terminal_report(result, show_chokepoints=chokepoints)
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +248,116 @@ def scan_command(
     if result.has_findings_at_or_above(threshold):
         raise typer.Exit(code=1)
     raise typer.Exit(code=0)
+
+
+@baseline_app.command("create")
+def baseline_create_command(
+    path: Annotated[Path, typer.Argument(help="Directory or file to scan and baseline.")],
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Output path for baseline JSON file."),
+    ] = Path(".infera-baseline.json"),
+) -> None:
+    """Generate a versioned baseline JSON from current active findings."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    if not path.exists():
+        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
+        raise typer.Exit(code=2)
+    result = ScanRunner().scan(path)
+    bf = create_baseline(result.active_findings, output)
+    Console(legacy_windows=True).print(
+        f"[green]Created baseline[/green] {output} ({bf.total_entries} entries)"
+    )
+
+
+@app.command("compliance")
+def compliance_command(
+    path: Annotated[Path, typer.Argument(help="Directory or file to evaluate.")],
+    framework: Annotated[
+        str,
+        typer.Option("--framework", help="Framework: all|owasp|atlas|nist|eu-ai-act|iso42001."),
+    ] = "all",
+    output_format: Annotated[
+        ComplianceFormat,
+        typer.Option("--format", "-f", help="Output format."),
+    ] = ComplianceFormat.TERMINAL,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write compliance report to a file."),
+    ] = None,
+) -> None:
+    """Evaluate Cloud & AI compliance across OWASP LLM, MITRE ATLAS, NIST AI RMF, EU AI Act, and ISO 42001."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    valid_fw = {"all", "owasp", "atlas", "nist", "eu-ai-act", "iso42001"}
+    fw_norm = framework.strip().lower()
+    if fw_norm not in valid_fw:
+        err_console.print(
+            f"[red]Error:[/red] Invalid --framework '{framework}'. Choose one of: {', '.join(sorted(valid_fw))}."
+        )
+        raise typer.Exit(code=2)
+    if not path.exists():
+        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
+        raise typer.Exit(code=2)
+
+    registry = build_default_registry()
+    result = ScanRunner(registry=registry).scan(path)
+    fw_key: FrameworkKey = fw_norm  # type: ignore[assignment]
+    report = evaluate_compliance(result, registry, framework=fw_key)
+    rendered = render_compliance_report(report, output_format=output_format.value)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered, encoding="utf-8")
+        Console(legacy_windows=True).print(f"Wrote compliance report to {output}")
+    else:
+        typer.echo(rendered)
+
+
+@app.command("fix")
+def fix_command(
+    path: Annotated[Path, typer.Argument(help="Directory or file to auto-remediate.")],
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Apply surgical fixes to disk with rollback safety."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Preview unified diffs without modifying files (default)."),
+    ] = True,
+    rule: Annotated[
+        str | None,
+        typer.Option("--rule", help="Restrict fixes to a single rule ID."),
+    ] = None,
+    severity: Annotated[
+        Severity | None,
+        typer.Option("--severity", "-s", help="Minimum severity to remediate."),
+    ] = None,
+) -> None:
+    """Preview (`--dry-run`) or apply (`--apply`) safe surgical remediations."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    if not path.exists():
+        err_console.print(f"[red]Error:[/red] Target path does not exist: {path}")
+        raise typer.Exit(code=2)
+
+    do_apply = apply
+    _ = dry_run
+    res = run_autofix(path, apply=do_apply, rule_filter=rule, min_severity=severity)
+    console = Console(legacy_windows=True)
+    mode = "APPLIED" if do_apply else "DRY-RUN"
+    console.print(
+        f"[bold]Infera Auto-Fix ({mode})[/bold] | "
+        f"Fixable: {res.fixed_findings} | Manual: {res.manual_findings} | "
+        f"Modified files: {len(res.files_modified)} | Rollbacks: {len(res.files_rolled_back)}"
+    )
+    if do_apply:
+        console.print(
+            f"Findings: {res.before_findings} -> {res.after_findings} | "
+            f"Blast Radius: {res.before_blast_radius} -> {res.after_blast_radius}"
+        )
+    for err in res.errors:
+        err_console.print(f"[red]{err}[/red]")
+    if res.unified_diff:
+        typer.echo(res.unified_diff)
 
 
 @app.command("rules")

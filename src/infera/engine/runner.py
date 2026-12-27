@@ -1,22 +1,27 @@
-"""Scan orchestration engine: discovery -> parsing -> graph -> rules -> suppressions."""
+"""Scan orchestration engine: discovery -> parsing -> graph -> rules -> suppressions -> blast radius."""
 
 from __future__ import annotations
 
 import fnmatch
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from infera.config import InferaConfig
+from infera.engine.baseline import BaselineFile, apply_baseline, compute_finding_fingerprint
+from infera.engine.git_diff import GitDiffSummary, filter_findings_to_changed_files
 from infera.engine.suppressions import (
     InlineIgnoreDirective,
     apply_suppressions,
     scan_inline_ignores,
 )
+from infera.graph.blast_radius import analyze_blast_radius
 from infera.graph.builder import GraphBuilder
 from infera.models.finding import Finding, Severity
-from infera.models.graph import InfrastructureGraph
+from infera.models.graph import BlastRadiusReport, InfrastructureGraph
 from infera.models.resource import ResourceNode
 from infera.parsers import BaseParser, default_parsers
 from infera.parsers.base import to_posix_relpath
@@ -46,18 +51,25 @@ class ScanResult(BaseModel):
     resource_count: int
     edge_count: int
     rule_count: int
+    elapsed_ms: int = 0
     findings: list[Finding] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     parse_errors: list[str] = Field(default_factory=list)
     graph: InfrastructureGraph = Field(default_factory=InfrastructureGraph)
+    blast_radius: BlastRadiusReport = Field(default_factory=BlastRadiusReport)
+    git_diff: GitDiffSummary | None = None
 
     @property
     def active_findings(self) -> list[Finding]:
-        return [f for f in self.findings if not f.suppressed]
+        return [f for f in self.findings if not f.suppressed and not f.baselined]
 
     @property
     def suppressed_findings(self) -> list[Finding]:
         return [f for f in self.findings if f.suppressed]
+
+    @property
+    def baselined_findings(self) -> list[Finding]:
+        return [f for f in self.findings if f.baselined and not f.suppressed]
 
     @property
     def attack_chain_findings(self) -> list[Finding]:
@@ -97,6 +109,28 @@ def _discover_files(target: Path, exclude_patterns: list[str]) -> list[Path]:
     return discovered
 
 
+def _parse_single_file(
+    file_path: Path,
+    root_dir: Path,
+    parsers: list[BaseParser],
+) -> tuple[bool, list[ResourceNode], list[InlineIgnoreDirective], str | None]:
+    matched_parser: BaseParser | None = None
+    for parser in parsers:
+        if parser.can_parse(file_path):
+            matched_parser = parser
+            break
+    if matched_parser is None:
+        return (False, [], [], None)
+
+    rel_path = to_posix_relpath(file_path, root_dir)
+    directives = scan_inline_ignores(file_path, rel_path)
+    try:
+        parsed_nodes = matched_parser.parse(file_path, root_dir=root_dir)
+        return (True, parsed_nodes, directives, None)
+    except Exception as exc:
+        return (True, [], directives, f"{rel_path}: {exc}")
+
+
 class ScanRunner:
     """Orchestrates deterministic offline scanning end-to-end."""
 
@@ -119,36 +153,48 @@ class ScanRunner:
         min_severity: Severity | None = None,
         include_chains: bool = True,
         var_files: list[Path] | None = None,
+        helm_values: list[Path] | None = None,
+        baseline: BaselineFile | None = None,
+        git_diff_base: str | None = None,
+        git_changed_files: list[str] | None = None,
+        workers: int = 1,
         today: date | None = None,
     ) -> ScanResult:
+        t0 = time.perf_counter()
         cfg = config or InferaConfig()
         excludes = [*cfg.exclude_paths, *(extra_excludes or [])]
         root_dir = target if target.is_dir() else target.parent
         files = _discover_files(target, excludes)
-        active_parsers = default_parsers(var_files=var_files) if var_files else self.parsers
+        active_parsers = (
+            default_parsers(var_files=var_files, helm_values=helm_values)
+            if (var_files or helm_values)
+            else self.parsers
+        )
 
         nodes: list[ResourceNode] = []
         inline_directives: list[InlineIgnoreDirective] = []
         parse_errors: list[str] = []
         scanned_files = 0
 
-        for file_path in files:
-            matched_parser: BaseParser | None = None
-            for parser in active_parsers:
-                if parser.can_parse(file_path):
-                    matched_parser = parser
-                    break
-            if matched_parser is None:
+        if workers > 1 and len(files) > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                outcomes = list(
+                    pool.map(lambda p: _parse_single_file(p, root_dir, active_parsers), files)
+                )
+        else:
+            outcomes = [_parse_single_file(p, root_dir, active_parsers) for p in files]
+
+        for matched, parsed_nodes, directives, err in outcomes:
+            if not matched:
                 continue
-
-            rel_path = to_posix_relpath(file_path, root_dir)
             scanned_files += 1
-            inline_directives.extend(scan_inline_ignores(file_path, rel_path))
-            try:
-                nodes.extend(matched_parser.parse(file_path, root_dir=root_dir))
-            except Exception as exc:
-                parse_errors.append(f"{rel_path}: {exc}")
+            nodes.extend(parsed_nodes)
+            inline_directives.extend(directives)
+            if err is not None:
+                parse_errors.append(err)
 
+        # Sort nodes deterministically before graph construction.
+        nodes.sort(key=lambda n: (n.location.file_path, n.location.start_line, n.address))
         graph: InfrastructureGraph = self.graph_builder.build(nodes)
         disabled = {r.upper() for r in cfg.disabled_rules}
 
@@ -164,7 +210,34 @@ class ScanRunner:
             inline_directives,
             today=today,
         )
-        all_findings = supp_outcome.findings
+        all_findings = [
+            f.model_copy(update={"fingerprint": compute_finding_fingerprint(f)})
+            for f in supp_outcome.findings
+        ]
+
+        if baseline is not None:
+            all_findings = apply_baseline(all_findings, baseline)
+
+        full_blast_radius = analyze_blast_radius(graph, all_findings)
+        git_diff_summary: GitDiffSummary | None = None
+        if git_diff_base is not None and git_changed_files is not None:
+            touched = filter_findings_to_changed_files(
+                [f for f in all_findings if not f.suppressed and not f.baselined],
+                git_changed_files,
+            )
+            touched_chains = [f for f in touched if f.rule_id.startswith("INF-CHN-")]
+            # Compute baseline score excluding touched findings to report exact delta.
+            touched_fps = {f.fingerprint for f in touched}
+            prior_findings = [f for f in all_findings if f.fingerprint not in touched_fps]
+            prior_br = analyze_blast_radius(graph, prior_findings)
+            git_diff_summary = GitDiffSummary(
+                base_ref=git_diff_base,
+                changed_files=git_changed_files,
+                touched_findings=len(touched),
+                touched_attack_chains=len(touched_chains),
+                blast_radius_delta=full_blast_radius.score - prior_br.score,
+            )
+            all_findings = touched
 
         if min_severity is not None:
             all_findings = [
@@ -182,6 +255,7 @@ class ScanRunner:
             )
         )
 
+        elapsed_ms = round((time.perf_counter() - t0) * 1000)
         return ScanResult(
             target_path=to_posix_relpath(target, None),
             root_dir=str(root_dir.resolve()),
@@ -189,8 +263,11 @@ class ScanRunner:
             resource_count=len(graph.nodes),
             edge_count=len(graph.edges),
             rule_count=len(self.registry.get_all_metadata()),
+            elapsed_ms=elapsed_ms,
             findings=all_findings,
             warnings=supp_outcome.warnings,
             parse_errors=parse_errors,
             graph=graph,
+            blast_radius=full_blast_radius,
+            git_diff=git_diff_summary,
         )

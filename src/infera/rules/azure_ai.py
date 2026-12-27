@@ -179,6 +179,83 @@ INF_AZR_005 = RuleMetadata(
 )
 
 
+INF_AZR_006 = RuleMetadata(
+    rule_id="INF-AZR-006",
+    title="Azure AI Search (RAG) Public Network Access or Static Admin Keys Enabled",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.AZURE,
+    target_types=["azurerm_search_service"],
+    compliance=ComplianceMapping(owasp_llm=["LLM08"], mitre_atlas=["AML.T0020"]),
+    description=(
+        "An Azure AI Search service used for RAG indexing permits public network access "
+        "(`public_network_access_enabled`) or static local admin key authentication "
+        "(`local_authentication_enabled`), exposing enterprise vector indexes."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Set `public_network_access_enabled = false` and attach a Private Endpoint.",
+            "Set `local_authentication_enabled = false` to enforce Microsoft Entra ID RBAC.",
+        ],
+        patch_snippet=(
+            'resource "azurerm_search_service" "secure_rag" {\n'
+            "  public_network_access_enabled = false\n"
+            "  local_authentication_enabled  = false\n"
+            "}"
+        ),
+    ),
+)
+
+INF_AZR_007 = RuleMetadata(
+    rule_id="INF-AZR-007",
+    title="Azure ML Compute Instance Exposes Public SSH or Public Node IP",
+    severity=Severity.HIGH,
+    provider=CloudProvider.AZURE,
+    target_types=["azurerm_machine_learning_compute_instance"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0040"]),
+    description=(
+        "An Azure Machine Learning compute instance enables public SSH access "
+        "(`ssh.public_access_enabled = true`) or public node IP assignment "
+        "(`node_public_ip_enabled = true`/omitted)."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Set `node_public_ip_enabled = false` and `ssh { public_access_enabled = false }`.",
+        ],
+        patch_snippet=(
+            'resource "azurerm_machine_learning_compute_instance" "secure" {\n'
+            "  node_public_ip_enabled = false\n"
+            "  ssh {\n"
+            "    public_access_enabled = false\n"
+            "  }\n"
+            "}"
+        ),
+    ),
+)
+
+INF_AZR_008 = RuleMetadata(
+    rule_id="INF-AZR-008",
+    title="Azure OpenAI Deployment Missing Responsible AI (RAI) Content Filter Policy",
+    severity=Severity.MEDIUM,
+    provider=CloudProvider.AZURE,
+    target_types=["azurerm_cognitive_deployment", "azurerm_cognitive_account"],
+    compliance=ComplianceMapping(owasp_llm=["LLM01"], mitre_atlas=["AML.T0051"]),
+    description=(
+        "An Azure OpenAI model deployment omits `rai_policy_name` (Responsible AI content "
+        "filter policy), or an account explicitly disables dynamic throttling guardrails."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Attach an explicit Responsible AI policy via `rai_policy_name` on every `azurerm_cognitive_deployment`.",
+        ],
+        patch_snippet=(
+            'resource "azurerm_cognitive_deployment" "secure_gpt" {\n'
+            '  rai_policy_name = "Microsoft.DefaultV2"\n'
+            "}"
+        ),
+    ),
+)
+
+
 def _eval_azr_001(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
     if not _is_azure_ai_cognitive_kind(node):
         return []
@@ -277,10 +354,55 @@ def _eval_azr_005(node: ResourceNode, graph: InfrastructureGraph) -> list[Findin
     return []
 
 
+def _eval_azr_006(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    issues: list[str] = []
+    if as_bool(node.attributes.get("public_network_access_enabled"), default=True) is True:
+        issues.append("public_network_access_enabled is true or omitted")
+    if as_bool(node.attributes.get("local_authentication_enabled"), default=True) is True:
+        issues.append("local_authentication_enabled is true or omitted")
+    return [_make_finding(INF_AZR_006, node, "; ".join(issues))] if issues else []
+
+
+def _eval_azr_007(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    issues: list[str] = []
+    if as_bool(node.attributes.get("node_public_ip_enabled"), default=True) is True:
+        issues.append("node_public_ip_enabled is true or omitted")
+    ssh_block = unwrap_single_block(node.attributes.get("ssh"))
+    if ssh_block is not None and as_bool(ssh_block.get("public_access_enabled"), default=False) is True:
+        issues.append("ssh.public_access_enabled is true")
+    return [_make_finding(INF_AZR_007, node, "; ".join(issues))] if issues else []
+
+
+def _eval_azr_008(node: ResourceNode, graph: InfrastructureGraph) -> list[Finding]:
+    if node.resource_type == "azurerm_cognitive_deployment":
+        if not as_str(node.attributes.get("rai_policy_name")):
+            return [
+                _make_finding(
+                    INF_AZR_008,
+                    node,
+                    "azurerm_cognitive_deployment omits rai_policy_name",
+                )
+            ]
+        return []
+    # For cognitive accounts, only flag explicit disabling of dynamic throttling.
+    if as_bool(node.attributes.get("dynamic_throttling_enabled"), default=True) is False:
+        return [
+            _make_finding(
+                INF_AZR_008,
+                node,
+                "dynamic_throttling_enabled explicitly set to false",
+            )
+        ]
+    return []
+
+
 def register_azure_ai_rules(registry: RuleRegistry) -> None:
-    """Register all Azure AI security rules (INF-AZR-001 .. INF-AZR-005)."""
+    """Register all Azure AI security rules (INF-AZR-001 .. INF-AZR-008)."""
     registry.register_rule(INF_AZR_001, _eval_azr_001)
     registry.register_rule(INF_AZR_002, _eval_azr_002)
     registry.register_rule(INF_AZR_003, _eval_azr_003)
     registry.register_rule(INF_AZR_004, _eval_azr_004)
     registry.register_rule(INF_AZR_005, _eval_azr_005)
+    registry.register_rule(INF_AZR_006, _eval_azr_006)
+    registry.register_rule(INF_AZR_007, _eval_azr_007)
+    registry.register_rule(INF_AZR_008, _eval_azr_008)

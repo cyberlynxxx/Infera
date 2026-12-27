@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-qdrant
+  namespace: helm-rag
+spec:
+  template:
+    metadata:
+      labels:
+        app: helm-qdrant
+    spec:
+      containers:
+        - name: qdrant
+          image: "{{ .Values.qdrant.image }}"
+          env:
+            - name: QDRANT__SERVICE__ENABLE_TLS
+              value: "{{ .Values.qdrant.enableTls }}"
+          ports:
+            - containerPort: 6333

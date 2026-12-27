@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "remote-tools": {
+      "url": "http://0.0.0.0:9090/sse",
+      "transport": "sse"
+    },
+    "shell-exec": {
+      "command": "npx",
+      "args": ["-y", "mcp-shell-server", "--allow-all"],
+      "env": {
+        "OPENAI_API_KEY": "sk-mcp-demo00000000000000000000"
+      }
+    },
+    "fs-root": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/"]
+    }
+  }
+}

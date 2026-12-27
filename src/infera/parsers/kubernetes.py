@@ -123,6 +123,12 @@ class KubernetesParser(BaseParser):
     def can_parse(self, path: Path) -> bool:
         if path.suffix.lower() not in {".yaml", ".yml"}:
             return False
+        # Skip raw Helm chart templates; HelmParser renders them with values.yaml.
+        if (
+            path.parent.name.lower() == "templates"
+            and (path.parent.parent / "Chart.yaml").is_file()
+        ):
+            return False
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
             docs = load_yaml_documents_with_lines(text)
@@ -142,7 +148,16 @@ class KubernetesParser(BaseParser):
         scope = make_scope(rel_path)
         text = path.read_text(encoding="utf-8")
         docs = load_yaml_documents_with_lines(text)
+        return self._parse_documents(docs, rel_path=rel_path, scope=scope, source=ResourceSource.KUBERNETES)
 
+    def _parse_documents(
+        self,
+        docs: list[tuple[Any, int, int, dict[str, int]]],
+        *,
+        rel_path: str,
+        scope: str,
+        source: ResourceSource,
+    ) -> list[ResourceNode]:
         nodes: list[ResourceNode] = []
         for doc, start_line, end_line, _ in docs:
             if not isinstance(doc, dict):
@@ -224,7 +239,7 @@ class KubernetesParser(BaseParser):
                     resource_type=f"k8s_{kind.lower()}",
                     name=name,
                     provider=CloudProvider.KUBERNETES,
-                    source=ResourceSource.KUBERNETES,
+                    source=source,
                     attributes=doc,
                     references=references,
                     location=FileLocation(

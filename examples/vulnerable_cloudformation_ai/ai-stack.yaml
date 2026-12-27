@@ -1,0 +1,40 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Vulnerable CloudFormation AI Stack
+
+Parameters:
+  BedrockApiKey:
+    Type: String
+    Description: Secret API key (missing NoEcho)
+
+Resources:
+  RagDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: cfn-enterprise-rag-data
+
+  SageMakerExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cfn-sagemaker-exec
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WildcardS3Policy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["s3:*", "bedrock:*"]
+                Resource: "*"
+
+  RagNotebook:
+    Type: AWS::SageMaker::NotebookInstance
+    Properties:
+      NotebookInstanceName: cfn-rag-notebook
+      InstanceType: ml.t3.medium
+      RoleArn: !GetAtt SageMakerExecRole.Arn

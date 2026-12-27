@@ -11,6 +11,42 @@ from infera.models.finding import Severity
 from infera.models.resource import ResourceNode
 
 
+class NodeRole(StrEnum):
+    """Security graph classification for blast-radius prioritization."""
+
+    ENTRY_POINT = "entry_point"
+    PIVOT = "pivot"
+    CROWN_JEWEL = "crown_jewel"
+    STANDARD = "standard"
+
+
+class ChokepointInsight(BaseModel):
+    """Remediation ROI insight for a node breaking multiple attack chains."""
+
+    node_id: str
+    node_address: str
+    node_role: NodeRole
+    chains_broken: int
+    total_chains: int
+    reduction_pct: float
+    downstream_crown_jewels: int
+    summary: str
+
+
+class BlastRadiusReport(BaseModel):
+    """Deterministic blast-radius scoring and chokepoint prioritization."""
+
+    score: int = Field(default=0, ge=0, le=100)
+    grade: str = "A"
+    total_chains: int = 0
+    entry_point_count: int = 0
+    pivot_count: int = 0
+    crown_jewel_count: int = 0
+    node_roles: dict[str, NodeRole] = Field(default_factory=dict)
+    downstream_impact: dict[str, int] = Field(default_factory=dict)
+    chokepoints: list[ChokepointInsight] = Field(default_factory=list)
+
+
 class EdgeType(StrEnum):
     """Semantic relationship types linking infrastructure resources."""
 

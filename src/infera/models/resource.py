@@ -17,6 +17,7 @@ class CloudProvider(StrEnum):
     KUBERNETES = "kubernetes"
     DOCKER = "docker"
     CICD = "cicd"
+    AGENTIC = "agentic"
     MULTI = "multi"
 
 
@@ -29,6 +30,10 @@ class ResourceSource(StrEnum):
     DOCKER_COMPOSE = "docker_compose"
     IAM_POLICY = "iam_policy"
     GITHUB_ACTIONS = "github_actions"
+    HELM = "helm"
+    CLOUDFORMATION = "cloudformation"
+    TFSTATE = "tfstate"
+    AGENTIC = "agentic"
 
 
 class FileLocation(BaseModel):

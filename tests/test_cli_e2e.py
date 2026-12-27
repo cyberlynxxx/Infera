@@ -15,14 +15,15 @@ runner = CliRunner()
 def test_cli_version_and_rules() -> None:
     ver = runner.invoke(app, ["version"])
     assert ver.exit_code == 0
-    assert "40 rules loaded" in ver.output
+    assert "2.0.0" in ver.output
+    assert "60 rules loaded" in ver.output
 
     rules_res = runner.invoke(app, ["rules"])
     assert rules_res.exit_code == 0
     assert "INF-AWS-001" in rules_res.output
-    assert "INF-MLO-001" in rules_res.output
-    assert "INF-CICD-001" in rules_res.output
-    assert "INF-CHN-006" in rules_res.output
+    assert "INF-AGT-001" in rules_res.output
+    assert "INF-STF-001" in rules_res.output
+    assert "INF-CHN-010" in rules_res.output
 
 
 def test_cli_scan_exit_codes_and_formats(fixtures_dir: Path, tmp_path: Path) -> None:

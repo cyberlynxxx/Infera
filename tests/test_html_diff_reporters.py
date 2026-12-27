@@ -17,6 +17,8 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert '<svg id="attack-graph"' in html_out
     assert "GRAPH_NODES" in html_out
     assert "GRAPH_EDGES" in html_out
+    assert "CHOKEPOINTS" in html_out
+    assert "COMPLIANCE" in html_out
     assert "INF-CHN-001" in html_out
 
     # Guarantee zero external CDN script/link/stylesheet loads.

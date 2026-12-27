@@ -18,16 +18,37 @@ def render_markdown_report(result: ScanResult) -> str:
         "## Infera Cloud & AI Security Scan",
         "",
         (
+            f"**Blast Radius:** {result.blast_radius.score}/100 (Grade {result.blast_radius.grade}) | "
             f"**Files:** {result.scanned_files} | "
             f"**Resources:** {result.resource_count} | "
             f"**Active Findings:** {len(active)} "
             f"(CRITICAL: {counts[Severity.CRITICAL]}, HIGH: {counts[Severity.HIGH]}, "
             f"MEDIUM: {counts[Severity.MEDIUM]}, LOW: {counts[Severity.LOW]}) | "
             f"**Attack Chains:** {len(result.attack_chain_findings)} | "
+            f"**Baselined:** {len(result.baselined_findings)} | "
             f"**Suppressed:** {len(result.suppressed_findings)}"
         ),
         "",
     ]
+
+    if result.git_diff is not None:
+        sign = "+" if result.git_diff.blast_radius_delta >= 0 else ""
+        lines.extend(
+            [
+                f"> **PR Differential (`{result.git_diff.base_ref}`):** "
+                f"{len(result.git_diff.changed_files)} changed files, "
+                f"{result.git_diff.touched_findings} touched findings, "
+                f"Blast Radius Delta `{sign}{result.git_diff.blast_radius_delta}`",
+                "",
+            ]
+        )
+
+    if result.blast_radius.chokepoints:
+        lines.append("### Top Chokepoints (Remediation ROI)")
+        lines.append("")
+        for cp in result.blast_radius.chokepoints:
+            lines.append(f"- **`{cp.node_address}`** ({cp.node_role.value}): {cp.summary}")
+        lines.append("")
 
     if result.warnings:
         lines.append("### Warnings")

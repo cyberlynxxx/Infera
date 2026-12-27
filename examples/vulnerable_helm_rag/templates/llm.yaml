@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-vllm
+  namespace: helm-rag
+spec:
+  template:
+    metadata:
+      labels:
+        app: helm-vllm
+    spec:
+      containers:
+        - name: vllm
+          image: "{{ .Values.vllm.image }}"
+          ports:
+            - containerPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-vllm-svc
+  namespace: helm-rag
+spec:
+  type: {{ .Values.serviceType | default "ClusterIP" }}
+  selector:
+    app: helm-vllm
+  ports:
+    - port: 8000
+      targetPort: 8000

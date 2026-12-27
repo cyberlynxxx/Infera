@@ -94,5 +94,7 @@ class Finding(BaseModel):
     remediation: RemediationPatch
     suppressed: bool = False
     suppression_reason: str | None = None
+    baselined: bool = False
+    fingerprint: str = ""
     chain_nodes: list[str] = Field(default_factory=list)
     chain_edges: list[str] = Field(default_factory=list)

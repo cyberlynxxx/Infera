@@ -41,21 +41,22 @@ jobs:
 
       - name: Dogfooding smoke checks
         run: |
+          infera version
           infera rules
           infera rules --rules-dir examples/custom_rules
+          infera compliance examples/ --framework all --format terminal
+          infera baseline create examples/ --output .infera-baseline.json
+          infera fix examples/vulnerable_aws_rag/ --dry-run
           set +e
           infera scan examples/ --rules-dir examples/custom_rules --format sarif --output infera.sarif
           SCAN_EXIT=$?
-          infera scan examples/ --format html --output infera-report.html
+          infera scan examples/ --format html --output infera-v2-report.html
           HTML_EXIT=$?
-          infera scan examples/ --format diff --output infera.diff
-          DIFF_EXIT=$?
           set -e
-          if [ "$SCAN_EXIT" -ne 1 ] || [ "$HTML_EXIT" -ne 1 ] || [ "$DIFF_EXIT" -ne 1 ]; then
-            echo "Expected exit 1 on vulnerable examples (sarif=$SCAN_EXIT html=$HTML_EXIT diff=$DIFF_EXIT)"
+          if [ "$SCAN_EXIT" -ne 1 ] || [ "$HTML_EXIT" -ne 1 ]; then
+            echo "Expected exit 1 on vulnerable examples (sarif=$SCAN_EXIT html=$HTML_EXIT)"
             exit 1
           fi
           test -s infera.sarif
-          test -s infera-report.html
-          test -s infera.diff
-          python -c "import json; d = json.load(open('infera.sarif', encoding='utf-8')); assert d['version'] == '2.1.0'; assert len(d['runs'][0]['results']) > 0; print('Verified SARIF results:', len(d['runs'][0]['results']))"
+          test -s infera-v2-report.html
+          python -c "import json; d = json.load(open('infera.sarif', encoding='utf-8')); assert d['version'] == '2.1.0'; assert len(d['runs'][0]['tool']['driver']['rules']) == 60; assert len(d['runs'][0]['results']) > 0; print('Verified SARIF 2.1.0 results:', len(d['runs'][0]['results']))"

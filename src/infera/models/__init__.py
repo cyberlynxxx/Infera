@@ -9,8 +9,11 @@ from infera.models.finding import (
 )
 from infera.models.graph import (
     AttackChain,
+    BlastRadiusReport,
+    ChokepointInsight,
     EdgeType,
     InfrastructureGraph,
+    NodeRole,
     ResourceEdge,
 )
 from infera.models.resource import (
@@ -22,12 +25,15 @@ from infera.models.resource import (
 
 __all__ = [
     "AttackChain",
+    "BlastRadiusReport",
+    "ChokepointInsight",
     "CloudProvider",
     "ComplianceMapping",
     "EdgeType",
     "FileLocation",
     "Finding",
     "InfrastructureGraph",
+    "NodeRole",
     "RemediationPatch",
     "ResourceEdge",
     "ResourceNode",

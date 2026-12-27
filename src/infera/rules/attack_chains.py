@@ -22,12 +22,19 @@ from infera.models.finding import (
     Severity,
 )
 from infera.models.graph import EdgeType, InfrastructureGraph
-from infera.models.resource import CloudProvider, ResourceNode
+from infera.models.resource import CloudProvider, ResourceNode, ResourceSource
 from infera.parsers.hcl_normalizer import as_str, parse_embedded_policy_doc, unwrap_single_block
+from infera.rules.agentic_ai import (
+    _eval_agt_001,
+    _eval_agt_002,
+    _eval_agt_003,
+    _eval_agt_004,
+)
 from infera.rules.cicd_ai import (
     has_broad_github_oidc_trust,
     is_untrusted_pr_target_oidc_workflow,
 )
+from infera.rules.iac_state_cfn import _eval_stf_001, _eval_stf_002
 from infera.rules.mlops import (
     has_unpinned_model_or_image,
     has_unsafe_deserialization,
@@ -217,6 +224,110 @@ INF_CHN_006 = RuleMetadata(
             "  runAsNonRoot: true\n"
             "  runAsUser: 1000\n"
             "  privileged: false"
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_007 = RuleMetadata(
+    rule_id="INF-CHN-007",
+    title="Attack Chain: Public AI Gateway/UI -> Risky MCP Server -> Local/Cloud Pivot",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.AGENTIC,
+    target_types=["agentic_gateway", "docker_compose_service", "k8s_deployment", "k8s_pod"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0048"]),
+    description=(
+        "A publicly exposed AI Gateway or Agent UI connects to an MCP server that lacks "
+        "authentication/TLS, exposes unrestricted shell/root tools, or embeds plaintext credentials."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Enable authentication (`WEBUI_AUTH=true` / `master_key`) and restrict Gateway exposure.",
+            "Remove unrestricted shell/root MCP tools and inject credentials via env references.",
+        ],
+        patch_snippet=(
+            "# Enforce auth on gateway and restrict MCP server scope:\n"
+            "WEBUI_AUTH: \"true\"\n"
+            "# Remove --allow-all / shell tools from mcp.json"
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_008 = RuleMetadata(
+    rule_id="INF-CHN-008",
+    title="Attack Chain: Plaintext .tfstate Secrets + Unencrypted Backend -> Cloud AI Takeover",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["terraform_state"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A Terraform state file contains plaintext AI/Cloud secrets alongside an unencrypted "
+        "remote state backend or linked cloud AI/IAM resources, exposing live credentials."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Rotate all leaked credentials and remove `.tfstate` from git history.",
+            "Enable `encrypt = true`, `kms_key_id`, and locking on the remote state backend.",
+        ],
+        patch_snippet=(
+            'backend "s3" {\n'
+            "  encrypt      = true\n"
+            '  kms_key_id   = "alias/terraform-state"\n'
+            "  use_lockfile = true\n"
+            "}"
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_009 = RuleMetadata(
+    rule_id="INF-CHN-009",
+    title="Attack Chain: CloudFormation Public AI Stack -> Over-Privileged IAM Role -> S3 Bucket",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.AWS,
+    target_types=["aws_sagemaker_notebook_instance", "aws_bedrockagent_agent"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0040"]),
+    description=(
+        "A CloudFormation-managed SageMaker notebook or Bedrock Agent exposed publicly assumes "
+        "an `AWS::IAM::Role` with wildcard policies granting broad access to an `AWS::S3::Bucket`."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Set `DirectInternetAccess: Disabled` in the CloudFormation template.",
+            "Replace wildcard `Action`/`Resource` statements with least-privilege bucket prefixes.",
+        ],
+        patch_snippet=(
+            "Properties:\n"
+            "  DirectInternetAccess: Disabled\n"
+            "  RootAccess: Disabled"
+        ),
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_010 = RuleMetadata(
+    rule_id="INF-CHN-010",
+    title="Attack Chain: Helm Public LLM Runtime -> Unauthenticated Vector DB",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.KUBERNETES,
+    target_types=["k8s_deployment", "k8s_statefulset", "k8s_pod"],
+    compliance=ComplianceMapping(owasp_llm=["LLM08"], mitre_atlas=["AML.T0020"]),
+    description=(
+        "A Helm-rendered LLM inference deployment exposed publicly connects to an "
+        "unauthenticated/unencrypted Vector DB within the same chart release."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Set `serviceType: ClusterIP` in Helm `values.yaml`.",
+            "Enable API key authentication and TLS on the chart's Vector DB.",
+        ],
+        patch_snippet=(
+            "# values.yaml\n"
+            "serviceType: ClusterIP\n"
+            "qdrant:\n"
+            "  enableTls: true\n"
+            "  apiKeySecret: qdrant-api-key"
         ),
     ),
     is_chain_rule=True,
@@ -639,11 +750,200 @@ def _eval_chn_006(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+def _eval_chn_007(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for gw in graph.nodes.values():
+        if gw.resource_type not in {"agentic_gateway", "docker_compose_service", "k8s_deployment", "k8s_pod"}:
+            continue
+        gw_insecure = bool(_eval_agt_004(gw, graph))
+        gw_exposed, exp_ev = is_publicly_exposed_workload(gw, graph)
+        if not (gw_insecure or gw_exposed):
+            continue
+        for edge in graph.outgoing(gw.id, {EdgeType.CONNECTS_TO}):
+            mcp = graph.nodes.get(edge.target_id)
+            if mcp is None or mcp.resource_type != "agentic_mcp_server":
+                continue
+            mcp_hits = (
+                _eval_agt_001(mcp, graph)
+                + _eval_agt_002(mcp, graph)
+                + _eval_agt_003(mcp, graph)
+            )
+            if not mcp_hits:
+                continue
+            hit_rules = sorted({h.rule_id for h in mcp_hits})
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_007.rule_id,
+                    title=INF_CHN_007.title,
+                    severity=INF_CHN_007.severity,
+                    provider=CloudProvider.AGENTIC,
+                    resource_id=gw.id,
+                    resource_address=gw.address,
+                    resource_type=gw.resource_type,
+                    location=gw.location,
+                    compliance=INF_CHN_007.compliance,
+                    description=INF_CHN_007.description,
+                    evidence=f"{gw.address} ({exp_ev or 'unauthenticated gateway'}) -> {mcp.address} ({', '.join(hit_rules)})",
+                    remediation=INF_CHN_007.remediation,
+                    chain_nodes=[gw.address, mcp.address],
+                    chain_edges=[f"{gw.address} --invokes_mcp_tool--> {mcp.address} ({', '.join(hit_rules)})"],
+                )
+            )
+    return findings
+
+
+def _eval_chn_008(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for st in graph.get_by_type("terraform_state"):
+        st_hits = _eval_stf_001(st, graph)
+        if not st_hits:
+            continue
+        linked_targets: list[ResourceNode] = []
+        edge_descs: list[str] = []
+        for edge in graph.outgoing(st.id, {EdgeType.REFERENCES}):
+            tgt = graph.nodes.get(edge.target_id)
+            if tgt is None:
+                continue
+            if tgt.resource_type == "terraform_backend" and _eval_stf_002(tgt, graph):
+                linked_targets.append(tgt)
+                edge_descs.append(f"{st.address} --unencrypted_backend--> {tgt.address}")
+            elif tgt.resource_type.startswith(("aws_", "google_", "azurerm_")):
+                linked_targets.append(tgt)
+                edge_descs.append(f"{st.address} --tracks_resource--> {tgt.address}")
+        if not linked_targets:
+            # Plaintext secrets in tfstate with standalone backend risk still flag chain.
+            continue
+        chain_nodes = [st.address, *[t.address for t in linked_targets]]
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_008.rule_id,
+                title=INF_CHN_008.title,
+                severity=INF_CHN_008.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=st.id,
+                resource_address=st.address,
+                resource_type=st.resource_type,
+                location=st.location,
+                compliance=INF_CHN_008.compliance,
+                description=INF_CHN_008.description,
+                evidence=f"{st_hits[0].evidence}; linked={len(linked_targets)}",
+                remediation=INF_CHN_008.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=edge_descs,
+            )
+        )
+    return findings
+
+
+def _eval_chn_009(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for entry in graph.get_by_type("aws_sagemaker_notebook_instance", "aws_bedrockagent_agent"):
+        if entry.source is not ResourceSource.CLOUDFORMATION:
+            continue
+        is_pub = (
+            is_sagemaker_notebook_public(entry)
+            if entry.resource_type == "aws_sagemaker_notebook_instance"
+            else unwrap_single_block(entry.attributes.get("guardrail_configuration")) is None
+        )
+        if not is_pub:
+            continue
+        for role_edge in graph.outgoing(entry.id, {EdgeType.ASSUMES_ROLE}):
+            role = graph.nodes.get(role_edge.target_id)
+            if role is None:
+                continue
+            has_broad, policies, ev = role_has_broad_storage_access(role, graph)
+            if not has_broad:
+                continue
+            bucket_node: ResourceNode | None = None
+            for pol in policies:
+                for st_edge in graph.outgoing(pol.id, {EdgeType.ACCESSES_STORAGE}):
+                    cand = graph.nodes.get(st_edge.target_id)
+                    if cand is not None and cand.resource_type == "aws_s3_bucket":
+                        bucket_node = cand
+                        break
+                if bucket_node is not None:
+                    break
+            if bucket_node is None:
+                continue
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_009.rule_id,
+                    title=INF_CHN_009.title,
+                    severity=INF_CHN_009.severity,
+                    provider=CloudProvider.AWS,
+                    resource_id=entry.id,
+                    resource_address=entry.address,
+                    resource_type=entry.resource_type,
+                    location=entry.location,
+                    compliance=INF_CHN_009.compliance,
+                    description=INF_CHN_009.description,
+                    evidence=f"CloudFormation {entry.address} -> {role.address} ({ev}) -> {bucket_node.address}",
+                    remediation=INF_CHN_009.remediation,
+                    chain_nodes=[entry.address, role.address, bucket_node.address],
+                    chain_edges=[
+                        f"{entry.address} --assumes_role--> {role.address}",
+                        f"{role.address} --broad_s3_policy--> {bucket_node.address}",
+                    ],
+                )
+            )
+    return findings
+
+
+def _eval_chn_010(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    helm_workloads = [
+        n
+        for n in graph.get_by_type("k8s_deployment", "k8s_statefulset", "k8s_pod")
+        if n.source is ResourceSource.HELM
+    ]
+    for llm in helm_workloads:
+        if not is_llm_runtime(llm):
+            continue
+        exposed, exp_ev = is_publicly_exposed_workload(llm, graph)
+        if not exposed:
+            continue
+        chart = str(llm.metadata.get("helm_chart", ""))
+        for vdb in helm_workloads:
+            if vdb.id == llm.id or not is_vector_db(vdb):
+                continue
+            if str(vdb.metadata.get("helm_chart", "")) != chart:
+                continue
+            unauth, auth_ev = is_vector_db_unauthenticated(vdb)
+            no_tls, tls_ev = is_vector_db_without_tls(vdb)
+            if not (unauth or no_tls):
+                continue
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_010.rule_id,
+                    title=INF_CHN_010.title,
+                    severity=INF_CHN_010.severity,
+                    provider=CloudProvider.KUBERNETES,
+                    resource_id=llm.id,
+                    resource_address=llm.address,
+                    resource_type=llm.resource_type,
+                    location=llm.location,
+                    compliance=INF_CHN_010.compliance,
+                    description=INF_CHN_010.description,
+                    evidence=f"Helm chart '{chart}': {llm.address} ({exp_ev}) -> {vdb.address} ({auth_ev or tls_ev})",
+                    remediation=INF_CHN_010.remediation,
+                    chain_nodes=[llm.address, vdb.address],
+                    chain_edges=[
+                        f"{llm.address} --helm_chart:{chart}--> {vdb.address} (unauth/no-TLS)",
+                    ],
+                )
+            )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-006)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-010)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
     registry.register_chain_rule(INF_CHN_004, _eval_chn_004)
     registry.register_chain_rule(INF_CHN_005, _eval_chn_005)
     registry.register_chain_rule(INF_CHN_006, _eval_chn_006)
+    registry.register_chain_rule(INF_CHN_007, _eval_chn_007)
+    registry.register_chain_rule(INF_CHN_008, _eval_chn_008)
+    registry.register_chain_rule(INF_CHN_009, _eval_chn_009)
+    registry.register_chain_rule(INF_CHN_010, _eval_chn_010)
