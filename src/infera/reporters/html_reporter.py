@@ -1,4 +1,4 @@
-"""Self-contained offline 4-tab HTML Dashboard v2.0 (Executive, Graph, Explorer, Compliance)."""
+"""Self-contained offline 4-tab HTML security dashboard (Apple HIG design system)."""
 
 from __future__ import annotations
 
@@ -8,20 +8,63 @@ import math
 from typing import Any
 
 from infera import __version__
-from infera.compliance.frameworks import evaluate_compliance
+from infera.compliance.frameworks import evaluate_compliance, get_rule_frameworks
+from infera.engine.autofix import _TF_FIX_SPECS, _YAML_FIX_SPECS
 from infera.engine.runner import ScanResult
 from infera.models.finding import Severity
+from infera.models.graph import NodeRole
 from infera.rules import build_default_registry
 
+_AUTOFIX_RULE_IDS: frozenset[str] = frozenset(_TF_FIX_SPECS.keys()) | frozenset(
+    _YAML_FIX_SPECS.keys()
+)
 
-def _build_graph_payload(result: ScanResult) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+_LANE_X: dict[int, int] = {
+    0: 48,   # Entry Points
+    1: 398,  # Pivots & Chokepoints
+    2: 748,  # Crown Jewels
+}
+_NODE_W = 248
+_NODE_H = 66
+_LANE_Y_START = 96
+_LANE_Y_STEP = 94
+
+
+def _role_lane(role: NodeRole) -> int:
+    if role is NodeRole.ENTRY_POINT:
+        return 0
+    if role is NodeRole.CROWN_JEWEL:
+        return 2
+    return 1
+
+
+def _build_graph_payload(
+    result: ScanResult,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int, int]:
+    """Compute a non-overlapping 3-lane architectural swimlane graph layout."""
     graph = result.graph
     br = result.blast_radius
-    chain_node_addrs: set[str] = {
-        addr for ch in result.attack_chain_findings for addr in ch.chain_nodes
-    }
-    chokepoint_addrs: set[str] = {cp.node_address for cp in br.chokepoints}
 
+    chain_records: list[dict[str, Any]] = []
+    chain_node_addrs: set[str] = set()
+    chain_edge_pairs: set[tuple[str, str]] = set()
+
+    for idx, ch in enumerate(result.attack_chain_findings):
+        addrs = list(ch.chain_nodes)
+        chain_node_addrs.update(addrs)
+        for i in range(len(addrs) - 1):
+            chain_edge_pairs.add((addrs[i], addrs[i + 1]))
+        chain_records.append(
+            {
+                "id": f"chain-{idx}",
+                "ruleId": ch.rule_id,
+                "title": ch.title,
+                "severity": ch.severity.value,
+                "nodes": addrs,
+            }
+        )
+
+    chokepoint_addrs: set[str] = {cp.node_address for cp in br.chokepoints}
     severity_by_addr: dict[str, Severity] = {}
     for f in result.active_findings:
         prev = severity_by_addr.get(f.resource_address)
@@ -41,257 +84,1649 @@ def _build_graph_payload(result: ScanResult) -> tuple[list[dict[str, Any]], list
     if not selected_nodes:
         selected_nodes = list(graph.nodes.values())[:24]
 
-    selected_ids = {n.id for n in selected_nodes}
-    cols = max(2, math.ceil(math.sqrt(max(1, len(selected_nodes)))))
-    x_gap = 240
-    y_gap = 120
+    # Sort deterministically within each swimlane: chokepoints & chained nodes first.
+    lanes: dict[int, list[Any]] = {0: [], 1: [], 2: []}
+    for node in selected_nodes:
+        role = br.node_roles.get(node.id, NodeRole.STANDARD)
+        lanes[_role_lane(role)].append(node)
+
+    for lane_nodes in lanes.values():
+        lane_nodes.sort(
+            key=lambda n: (
+                0 if n.address in chokepoint_addrs else 1,
+                0 if n.address in chain_node_addrs else 1,
+                -br.downstream_impact.get(n.id, 0),
+                n.address,
+            )
+        )
+
+    max_rows = max((len(v) for v in lanes.values()), default=1)
+    svg_w = _LANE_X[2] + _NODE_W + 48
+    svg_h = max(460, _LANE_Y_START + max(1, max_rows) * _LANE_Y_STEP + 52)
 
     nodes_out: list[dict[str, Any]] = []
-    for idx, node in enumerate(selected_nodes):
-        col = idx % cols
-        row = idx // cols
-        sev = severity_by_addr.get(node.address)
-        role = br.node_roles.get(node.id)
-        nodes_out.append(
-            {
-                "id": node.id,
-                "address": node.address,
-                "label": node.name,
-                "type": node.resource_type,
-                "provider": node.provider.value,
-                "file": f"{node.location.file_path}:{node.location.start_line}",
-                "severity": sev.value if sev else "ok",
-                "role": role.value if role else "standard",
-                "inChain": node.address in chain_node_addrs,
-                "isChokepoint": node.address in chokepoint_addrs,
-                "downstream": br.downstream_impact.get(node.id, 0),
-                "x": 140 + col * x_gap,
-                "y": 90 + row * y_gap,
-            }
-        )
+    selected_ids: set[str] = set()
+
+    for lane_idx, lane_nodes in lanes.items():
+        base_x = _LANE_X[lane_idx]
+        for row_idx, node in enumerate(lane_nodes):
+            selected_ids.add(node.id)
+            sev = severity_by_addr.get(node.address)
+            role = br.node_roles.get(node.id, NodeRole.STANDARD)
+            nodes_out.append(
+                {
+                    "id": node.id,
+                    "address": node.address,
+                    "label": node.name,
+                    "type": node.resource_type,
+                    "provider": node.provider.value,
+                    "file": f"{node.location.file_path}:{node.location.start_line}",
+                    "severity": sev.value if sev else "ok",
+                    "role": role.value,
+                    "lane": lane_idx,
+                    "inChain": node.address in chain_node_addrs,
+                    "isChokepoint": node.address in chokepoint_addrs,
+                    "downstream": br.downstream_impact.get(node.id, 0),
+                    "x": base_x,
+                    "y": _LANE_Y_START + row_idx * _LANE_Y_STEP,
+                    "w": _NODE_W,
+                    "h": _NODE_H,
+                }
+            )
 
     edges_out: list[dict[str, Any]] = []
     for e in graph.edges:
-        if e.source_id in selected_ids and e.target_id in selected_ids:
-            src_node = graph.nodes[e.source_id]
-            tgt_node = graph.nodes[e.target_id]
-            edges_out.append(
-                {
-                    "source": e.source_id,
-                    "target": e.target_id,
-                    "label": e.label,
-                    "inChain": (
-                        src_node.address in chain_node_addrs
-                        and tgt_node.address in chain_node_addrs
-                    ),
-                }
+        if e.source_id not in selected_ids or e.target_id not in selected_ids:
+            continue
+        src_node = graph.nodes[e.source_id]
+        tgt_node = graph.nodes[e.target_id]
+        in_chain = (
+            (src_node.address, tgt_node.address) in chain_edge_pairs
+            or (tgt_node.address, src_node.address) in chain_edge_pairs
+            or (
+                src_node.address in chain_node_addrs
+                and tgt_node.address in chain_node_addrs
             )
-    return (nodes_out, edges_out)
+        )
+        edges_out.append(
+            {
+                "source": e.source_id,
+                "target": e.target_id,
+                "sourceAddress": src_node.address,
+                "targetAddress": tgt_node.address,
+                "label": e.label,
+                "inChain": in_chain,
+            }
+        )
+
+    return (nodes_out, edges_out, chain_records, svg_w, svg_h)
+
+
+def _build_gauge_ticks() -> str:
+    """Generate 41 precision radial tick marks around the 240-degree blast-radius arc."""
+    cx, cy, r_in, r_out = 110.0, 108.0, 82.0, 87.0
+    ticks: list[str] = []
+    for i in range(41):
+        # Sweep from 150 deg to 390 deg (240 deg total)
+        deg = 150.0 + (240.0 * i / 40.0)
+        rad = math.radians(deg)
+        major = i % 10 == 0
+        ri = r_in - (2.5 if major else 0.0)
+        x1 = cx + ri * math.cos(rad)
+        y1 = cy + ri * math.sin(rad)
+        x2 = cx + r_out * math.cos(rad)
+        y2 = cy + r_out * math.sin(rad)
+        cls = "gauge-tick major" if major else "gauge-tick"
+        ticks.append(
+            f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" class="{cls}" />'
+        )
+    return "".join(ticks)
+
+
+def _short_framework_name(fkey: str) -> str:
+    labels = {
+        "owasp": "OWASP LLM",
+        "atlas": "MITRE ATLAS",
+        "nist": "NIST AI RMF",
+        "eu-ai-act": "EU AI Act",
+        "iso42001": "ISO 42001",
+    }
+    return labels.get(fkey, fkey.upper())
 
 
 def render_html_report(result: ScanResult) -> str:
-    """Render a 100% offline, single-file 4-tab HTML Dashboard v2.0 (zero CDN links)."""
+    """Render a 100% offline, single-file Apple-caliber 4-tab HTML security dashboard."""
     active = result.active_findings
     counts = {sev: sum(1 for f in active if f.severity is sev) for sev in Severity}
+    total_active = len(active)
     br = result.blast_radius
-    graph_nodes, graph_edges = _build_graph_payload(result)
+    graph_nodes, graph_edges, chain_records, svg_w, svg_h = _build_graph_payload(result)
     comp_report = evaluate_compliance(result, build_default_registry(), framework="all")
 
-    all_findings_data = [
-        {
-            "ruleId": f.rule_id,
-            "title": f.title,
-            "severity": f.severity.value,
-            "provider": f.provider.value,
-            "resource": f.resource_address,
-            "location": f"{f.location.file_path}:{f.location.start_line}",
-            "evidence": f.evidence,
-            "owasp": f.compliance.owasp_llm,
-            "atlas": f.compliance.mitre_atlas,
-            "steps": f.remediation.steps,
-            "patch": f.remediation.patch_snippet,
-            "status": (
-                "suppressed" if f.suppressed else ("baselined" if f.baselined else "active")
-            ),
-        }
-        for f in result.findings
-    ]
+    all_findings_data: list[dict[str, Any]] = []
+    for f in result.findings:
+        extra = get_rule_frameworks(f.rule_id)
+        frameworks_present: list[str] = []
+        if f.compliance.owasp_llm:
+            frameworks_present.append("owasp")
+        if f.compliance.mitre_atlas:
+            frameworks_present.append("atlas")
+        if extra.get("nist"):
+            frameworks_present.append("nist")
+        if extra.get("eu_ai_act"):
+            frameworks_present.append("eu-ai-act")
+        if extra.get("iso42001"):
+            frameworks_present.append("iso42001")
+
+        all_findings_data.append(
+            {
+                "ruleId": f.rule_id,
+                "title": f.title,
+                "severity": f.severity.value,
+                "provider": f.provider.value,
+                "resource": f.resource_address,
+                "location": f"{f.location.file_path}:{f.location.start_line}",
+                "description": f.description,
+                "evidence": f.evidence,
+                "owasp": f.compliance.owasp_llm,
+                "atlas": f.compliance.mitre_atlas,
+                "nist": extra.get("nist", []),
+                "euAiAct": extra.get("eu_ai_act", []),
+                "iso42001": extra.get("iso42001", []),
+                "frameworks": frameworks_present,
+                "autoFixable": f.rule_id in _AUTOFIX_RULE_IDS,
+                "steps": f.remediation.steps,
+                "patch": f.remediation.patch_snippet,
+                "status": (
+                    "suppressed"
+                    if f.suppressed
+                    else ("baselined" if f.baselined else "active")
+                ),
+            }
+        )
+
     chokepoints_data = [cp.model_dump(mode="json") for cp in br.chokepoints]
-    compliance_data = [fw.model_dump(mode="json") for fw in comp_report.frameworks]
+    compliance_data = [
+        {
+            **fw.model_dump(mode="json"),
+            "short_name": _short_framework_name(fw.framework_key),
+        }
+        for fw in comp_report.frameworks
+    ]
 
     safe_nodes = json.dumps(graph_nodes).replace("</", "<\\/")
     safe_edges = json.dumps(graph_edges).replace("</", "<\\/")
+    safe_chains = json.dumps(chain_records).replace("</", "<\\/")
     safe_findings = json.dumps(all_findings_data).replace("</", "<\\/")
     safe_chokepoints = json.dumps(chokepoints_data).replace("</", "<\\/")
     safe_compliance = json.dumps(compliance_data).replace("</", "<\\/")
 
     target_esc = html.escape(result.target_path)
+    version_esc = html.escape(__version__)
     providers = sorted({f.provider.value for f in result.findings})
     provider_opts = "".join(
         f'<option value="{html.escape(p)}">{html.escape(p.upper())}</option>'
         for p in providers
     )
-    cols = max(2, math.ceil(math.sqrt(max(1, len(graph_nodes)))))
-    rows = max(1, math.ceil(len(graph_nodes) / cols))
-    svg_w = max(920, 140 + cols * 240)
-    svg_h = max(380, 110 + rows * 120)
-    gauge_dash = round((br.score / 100.0) * 283, 1)
-    gauge_color = (
-        "#ef4444" if br.score >= 80 else ("#f97316" if br.score >= 60 else ("#eab308" if br.score >= 40 else "#22c55e"))
+    chain_opts = "".join(
+        f'<option value="{html.escape(ch["id"])}">{html.escape(ch["ruleId"])} — {html.escape(ch["title"][:44])}</option>'
+        for ch in chain_records
     )
 
+    # 240-degree arc length for radius 70: (240/360) * 2 * pi * 70 = 293.215
+    arc_len = 293.2
+    arc_filled = round((br.score / 100.0) * arc_len, 1)
+    gauge_cls = (
+        "crit"
+        if br.score >= 80
+        else ("high" if br.score >= 60 else ("med" if br.score >= 40 else "ok"))
+    )
+    ticks_svg = _build_gauge_ticks()
+
+    # Proportional stacked horizontal severity bar percentages.
+    denom = max(1, total_active)
+    pct_crit = round((counts[Severity.CRITICAL] / denom) * 100.0, 2)
+    pct_high = round((counts[Severity.HIGH] / denom) * 100.0, 2)
+    pct_med = round((counts[Severity.MEDIUM] / denom) * 100.0, 2)
+    pct_low = round((counts[Severity.LOW] / denom) * 100.0, 2)
+
+    suppressed_count = len(result.suppressed_findings)
+    baselined_count = len(result.baselined_findings)
+
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Infera v{html.escape(__version__)} Security Dashboard — {target_esc}</title>
+<title>infera — Security Report ({target_esc})</title>
 <style>
-  :root {{
-    --bg: #080d16; --panel: #111827; --panel-alt: #182235; --border: #26354f;
-    --text: #e8eef7; --muted: #93a4bd; --critical: #ef4444; --high: #f97316;
-    --medium: #eab308; --low: #38bdf8; --ok: #22c55e; --accent: #6366f1; --jewel: #a855f7;
+  :root,
+  html[data-theme="dark"] {{
+    --bg: #000000;
+    --surface: #0C0C0E;
+    --surface-elev: #151518;
+    --surface-hover: #1D1D22;
+    --surface-topbar: rgba(12, 12, 14, 0.78);
+    --surface-glass: rgba(21, 21, 24, 0.84);
+    --surface-code: #08080A;
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.14);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --shadow-card: none;
+    --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.52);
+    --text: #F5F5F7;
+    --text-secondary: rgba(245, 245, 247, 0.68);
+    --text-tertiary: rgba(245, 245, 247, 0.44);
+    --seg-bg: rgba(255, 255, 255, 0.07);
+    --seg-pill: #26262B;
+    --dot-grid: rgba(255, 255, 255, 0.07);
+    --track: rgba(255, 255, 255, 0.09);
+    --crit: #FF453A;
+    --crit-bg: rgba(255, 69, 58, 0.14);
+    --crit-ring: rgba(255, 69, 58, 0.30);
+    --high: #FF9F0A;
+    --high-bg: rgba(255, 159, 10, 0.14);
+    --high-ring: rgba(255, 159, 10, 0.30);
+    --med: #FFD60A;
+    --med-bg: rgba(255, 214, 10, 0.12);
+    --med-ring: rgba(255, 214, 10, 0.28);
+    --accent: #0A84FF;
+    --accent-bg: rgba(10, 132, 255, 0.14);
+    --accent-ring: rgba(10, 132, 255, 0.30);
+    --ok: #30D158;
+    --ok-bg: rgba(48, 209, 88, 0.14);
+    --ok-ring: rgba(48, 209, 88, 0.30);
+    --jewel: #BF5AF2;
+    --jewel-bg: rgba(191, 90, 242, 0.14);
+    --jewel-ring: rgba(191, 90, 242, 0.30);
+    --edge-default: rgba(255, 255, 255, 0.20);
+    --node-fill: #151518;
+    --node-fill-chain: #1B1517;
+    --code-text: #E5E5EA;
   }}
+
+  html[data-theme="light"] {{
+    --bg: #F5F5F7;
+    --surface: #FFFFFF;
+    --surface-elev: #FAFAFC;
+    --surface-hover: #F0F0F4;
+    --surface-topbar: rgba(245, 245, 247, 0.80);
+    --surface-glass: rgba(255, 255, 255, 0.88);
+    --surface-code: #141417;
+    --hairline: rgba(0, 0, 0, 0.07);
+    --hairline-strong: rgba(0, 0, 0, 0.14);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.04);
+    --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.10);
+    --text: #1D1D1F;
+    --text-secondary: rgba(29, 29, 31, 0.68);
+    --text-tertiary: rgba(29, 29, 31, 0.45);
+    --seg-bg: rgba(0, 0, 0, 0.06);
+    --seg-pill: #FFFFFF;
+    --dot-grid: rgba(0, 0, 0, 0.09);
+    --track: rgba(0, 0, 0, 0.07);
+    --crit: #D70015;
+    --crit-bg: rgba(215, 0, 21, 0.08);
+    --crit-ring: rgba(215, 0, 21, 0.22);
+    --high: #C93400;
+    --high-bg: rgba(201, 52, 0, 0.08);
+    --high-ring: rgba(201, 52, 0, 0.22);
+    --med: #B25000;
+    --med-bg: rgba(178, 80, 0, 0.08);
+    --med-ring: rgba(178, 80, 0, 0.22);
+    --accent: #0066CC;
+    --accent-bg: rgba(0, 102, 204, 0.08);
+    --accent-ring: rgba(0, 102, 204, 0.22);
+    --ok: #1E8E3E;
+    --ok-bg: rgba(30, 142, 62, 0.09);
+    --ok-ring: rgba(30, 142, 62, 0.22);
+    --jewel: #8944AB;
+    --jewel-bg: rgba(137, 68, 171, 0.09);
+    --jewel-ring: rgba(137, 68, 171, 0.24);
+    --edge-default: rgba(0, 0, 0, 0.20);
+    --node-fill: #FFFFFF;
+    --node-fill-chain: #FFF7F6;
+    --code-text: #F2F2F7;
+  }}
+
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }}
-  header {{ background: linear-gradient(135deg, #0f172a, #1e1b4b); border-bottom: 1px solid var(--border); padding: 20px 30px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }}
-  header h1 {{ margin: 0; font-size: 22px; }}
-  header .meta {{ color: var(--muted); font-size: 12.5px; margin-top: 3px; }}
-  nav.tabs {{ display: flex; gap: 6px; padding: 12px 30px 0; background: #0c1322; border-bottom: 1px solid var(--border); flex-wrap: wrap; }}
-  nav.tabs button {{ background: transparent; color: var(--muted); border: 1px solid transparent; border-bottom: none; padding: 9px 16px; border-radius: 8px 8px 0 0; cursor: pointer; font-size: 13px; font-weight: 600; }}
-  nav.tabs button.active {{ background: var(--bg); color: var(--text); border-color: var(--border); }}
-  main {{ max-width: 1400px; margin: 0 auto; padding: 22px 28px 48px; }}
+  html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--text); }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }}
+  .mono {{
+    font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+  }}
+  .tabular {{ font-variant-numeric: tabular-nums; }}
+
+  /* Frosted 56px Top Bar */
+  .topbar {{
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: 56px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 16px;
+    padding: 0 24px;
+    background: var(--surface-topbar);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border-bottom: 1px solid var(--hairline);
+  }}
+  .brand {{
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }}
+  .brand-mark {{
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    color: var(--text);
+  }}
+  .brand-name {{
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+  }}
+  .ver-pill {{
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--seg-bg);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    padding: 1px 7px;
+    letter-spacing: -0.01em;
+  }}
+  .target-label {{
+    color: var(--text-tertiary);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-left: 6px;
+    border-left: 1px solid var(--hairline);
+  }}
+
+  /* Apple Segmented Control */
+  .segmented {{
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    background: var(--seg-bg);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 2px;
+  }}
+  .seg-indicator {{
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    height: calc(100% - 6px);
+    background: var(--seg-pill);
+    border: 1px solid var(--hairline);
+    border-radius: 7px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }}
+  .seg-btn {{
+    position: relative;
+    z-index: 1;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 550;
+    padding: 5px 14px;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 0.18s ease;
+  }}
+  .seg-btn:hover {{ color: var(--text); }}
+  .seg-btn.active {{ color: var(--text); }}
+
+  .topbar-right {{
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+  }}
+  .meta-strip {{
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    margin-right: 4px;
+  }}
+  .icon-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+    white-space: nowrap;
+  }}
+  .icon-btn.square {{ width: 30px; padding: 0; }}
+  .icon-btn:hover {{
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--hairline-strong);
+  }}
+  .icon-btn svg {{ width: 14px; height: 14px; flex-shrink: 0; }}
+
+  /* Main Container */
+  main {{
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 24px 24px 56px;
+  }}
   .tab-panel {{ display: none; }}
   .tab-panel.active {{ display: block; }}
-  .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px; margin-bottom: 20px; }}
-  .card {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin-bottom: 20px; }}
-  .card h2 {{ margin: 0 0 12px; font-size: 16px; }}
-  .kpi .label {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }}
-  .kpi .value {{ font-size: 28px; font-weight: 700; margin-top: 4px; }}
-  .exec-top {{ display: grid; grid-template-columns: 260px 1fr; gap: 20px; align-items: center; margin-bottom: 20px; }}
-  @media (max-width: 900px) {{ .exec-top {{ grid-template-columns: 1fr; }} }}
-  .gauge-box {{ text-align: center; }}
-  .cp-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }}
-  .cp-card {{ background: var(--panel-alt); border: 1px solid var(--border); border-left: 4px solid #f59e0b; border-radius: 8px; padding: 12px 14px; font-size: 13px; }}
-  .graph-layout {{ display: grid; grid-template-columns: 1fr 310px; gap: 16px; }}
-  @media (max-width: 960px) {{ .graph-layout {{ grid-template-columns: 1fr; }} }}
-  .svg-wrap {{ background: #060a11; border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 540px; }}
-  .inspector {{ background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px; padding: 14px; font-size: 13px; }}
-  .legend {{ display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 10px; }}
-  .dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }}
-  .filters {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }}
-  select, input[type="text"] {{ background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 13px; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  th, td {{ text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }}
-  th {{ color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; }}
-  .pill {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; }}
-  .pill-critical {{ background: rgba(239,68,68,0.2); color: #fca5a5; }}
-  .pill-high {{ background: rgba(249,115,22,0.2); color: #fdba74; }}
-  .pill-medium {{ background: rgba(234,179,8,0.2); color: #fde047; }}
-  .pill-low {{ background: rgba(56,189,248,0.2); color: #7dd3fc; }}
-  .pill-pass {{ background: rgba(34,197,94,0.2); color: #86efac; }}
-  .pill-fail {{ background: rgba(239,68,68,0.2); color: #fca5a5; }}
-  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
-  .muted {{ color: var(--muted); }}
-  pre {{ background: #060a11; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; margin: 8px 0; }}
-  button.copy-btn {{ background: var(--accent); color: #fff; border: none; border-radius: 5px; padding: 4px 10px; font-size: 11px; cursor: pointer; }}
-  .bar-bg {{ background: #1e293b; border-radius: 999px; height: 8px; overflow: hidden; margin-top: 6px; }}
-  .bar-fill {{ height: 100%; border-radius: 999px; }}
-  .node-group {{ cursor: pointer; }}
-  .chokepoint-ring {{ stroke-dasharray: 6 3; }}
+
+  /* Surface Cards */
+  .card {{
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--specular), var(--shadow-card);
+    border-radius: 16px;
+    padding: 22px 24px;
+  }}
+  .card-title-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }}
+  .card-label {{
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.055em;
+    color: var(--text-tertiary);
+  }}
+  .card-heading {{
+    margin: 0;
+    font-size: 16px;
+    font-weight: 620;
+    letter-spacing: -0.02em;
+  }}
+  .card-sub {{
+    color: var(--text-secondary);
+    font-size: 12.5px;
+  }}
+
+  /* 12-Col Bento Grid */
+  .bento {{
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 16px;
+  }}
+  .span-5 {{ grid-column: span 5; }}
+  .span-7 {{ grid-column: span 7; }}
+  .span-12 {{ grid-column: span 12; }}
+
+  /* Hero Gauge Card */
+  .gauge-card {{
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .gauge-wrap {{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 0 8px;
+  }}
+  .gauge-svg {{
+    width: 220px;
+    height: 158px;
+    overflow: visible;
+  }}
+  .gauge-track {{ fill: none; stroke: var(--track); stroke-width: 11; stroke-linecap: round; }}
+  .gauge-arc {{ fill: none; stroke-width: 11; stroke-linecap: round; transition: stroke-dashoffset 0.5s ease; }}
+  .gauge-arc.crit {{ stroke: var(--crit); }}
+  .gauge-arc.high {{ stroke: var(--high); }}
+  .gauge-arc.med {{ stroke: var(--med); }}
+  .gauge-arc.ok {{ stroke: var(--ok); }}
+  .gauge-tick {{ stroke: var(--text-tertiary); stroke-width: 1; opacity: 0.42; }}
+  .gauge-tick.major {{ stroke-width: 1.4; opacity: 0.78; }}
+  .gauge-score {{
+    font-size: 56px;
+    font-weight: 680;
+    letter-spacing: -0.04em;
+    fill: var(--text);
+  }}
+  .gauge-denom {{
+    font-size: 12px;
+    fill: var(--text-tertiary);
+    font-weight: 500;
+  }}
+  .mini-stats {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline);
+    text-align: center;
+  }}
+  .mini-stat-label {{
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-weight: 500;
+  }}
+  .mini-stat-val {{
+    font-size: 20px;
+    font-weight: 640;
+    letter-spacing: -0.025em;
+    margin-top: 2px;
+  }}
+
+  /* Findings & Surface Card */
+  .surface-card {{
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .stacked-bar {{
+    display: flex;
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--track);
+    gap: 2px;
+    margin: 4px 0 22px;
+  }}
+  .seg-crit {{ background: var(--crit); }}
+  .seg-high {{ background: var(--high); }}
+  .seg-med {{ background: var(--med); }}
+  .seg-low {{ background: var(--accent); }}
+  .sev-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 22px;
+  }}
+  .sev-tile {{
+    appearance: none;
+    text-align: left;
+    border: 1px solid var(--hairline);
+    background: var(--surface-elev);
+    border-radius: 12px;
+    padding: 14px 14px 12px;
+    cursor: pointer;
+    color: var(--text);
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }}
+  .sev-tile:hover {{
+    background: var(--surface-hover);
+    border-color: var(--hairline-strong);
+    transform: translateY(-1px);
+  }}
+  .sev-head {{
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--text-secondary);
+  }}
+  .sev-dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }}
+  .sev-num {{
+    font-size: 32px;
+    font-weight: 660;
+    letter-spacing: -0.03em;
+    margin-top: 6px;
+    line-height: 1.05;
+  }}
+  .sev-pct {{
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-top: 4px;
+  }}
+  .surface-foot {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline);
+  }}
+  .foot-item-label {{
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }}
+  .foot-item-val {{
+    font-size: 18px;
+    font-weight: 620;
+    letter-spacing: -0.02em;
+    margin-top: 2px;
+  }}
+
+  /* Pills & Badges */
+  .pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 620;
+    letter-spacing: 0.01em;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }}
+  .pill-crit {{ color: var(--crit); background: var(--crit-bg); border-color: var(--crit-ring); }}
+  .pill-high {{ color: var(--high); background: var(--high-bg); border-color: var(--high-ring); }}
+  .pill-med {{ color: var(--med); background: var(--med-bg); border-color: var(--med-ring); }}
+  .pill-low, .pill-accent {{ color: var(--accent); background: var(--accent-bg); border-color: var(--accent-ring); }}
+  .pill-ok, .pill-pass {{ color: var(--ok); background: var(--ok-bg); border-color: var(--ok-ring); }}
+  .pill-jewel {{ color: var(--jewel); background: var(--jewel-bg); border-color: var(--jewel-ring); }}
+  .pill-neutral {{ color: var(--text-secondary); background: var(--seg-bg); border-color: var(--hairline); }}
+
+  /* Chokepoints Grouped Table */
+  .table-wrap {{ width: 100%; overflow-x: auto; }}
+  table.clean-table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }}
+  table.clean-table th {{
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
+    padding: 0 12px 10px 12px;
+    border-bottom: 1px solid var(--hairline);
+    white-space: nowrap;
+  }}
+  table.clean-table td {{
+    padding: 13px 12px;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: middle;
+  }}
+  table.clean-table tr:last-child td {{ border-bottom: 0; }}
+  table.clean-table tbody tr:hover {{ background: var(--surface-elev); }}
+  .rank-num {{
+    color: var(--text-tertiary);
+    font-weight: 600;
+    width: 40px;
+  }}
+  .roi-cell {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 180px;
+  }}
+  .bar-track {{
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+  }}
+  .bar-fill {{
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+  }}
+  .bar-fill.ok {{ background: var(--ok); }}
+  .bar-fill.med {{ background: var(--med); }}
+  .bar-fill.crit {{ background: var(--crit); }}
+  .link-btn {{
+    appearance: none;
+    background: transparent;
+    border: 1px solid var(--hairline);
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 560;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.16s ease, border-color 0.16s ease;
+  }}
+  .link-btn:hover {{
+    background: var(--accent-bg);
+    border-color: var(--accent-ring);
+  }}
+
+  /* Compliance Snapshot Row */
+  .comp-snap-grid {{
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }}
+  .comp-snap-card {{
+    appearance: none;
+    text-align: left;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--specular), var(--shadow-card);
+    border-radius: 14px;
+    padding: 16px 18px;
+    cursor: pointer;
+    color: var(--text);
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }}
+  .comp-snap-card:hover {{
+    background: var(--surface-elev);
+    border-color: var(--hairline-strong);
+    transform: translateY(-1px);
+  }}
+  .comp-snap-name {{
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }}
+  .comp-snap-pct {{
+    font-size: 26px;
+    font-weight: 660;
+    letter-spacing: -0.03em;
+    margin: 6px 0 10px;
+  }}
+  .comp-snap-meta {{
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-top: 8px;
+  }}
+
+  /* Tab 2: Interactive Attack Graph */
+  .graph-shell {{
+    position: relative;
+    height: calc(100vh - 130px);
+    min-height: 540px;
+    max-height: 780px;
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+    background-color: var(--surface);
+    background-image: radial-gradient(circle, var(--dot-grid) 1.15px, transparent 1.15px);
+    background-size: 22px 22px;
+    overflow: hidden;
+    box-shadow: var(--specular), var(--shadow-card);
+  }}
+  .graph-toolbar {{
+    position: absolute;
+    top: 14px;
+    left: 14px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    box-shadow: var(--shadow-float);
+    flex-wrap: wrap;
+    max-width: calc(100% - 28px);
+  }}
+  .graph-tool-btn {{
+    appearance: none;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 560;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background 0.14s ease, color 0.14s ease;
+  }}
+  .graph-tool-btn:hover {{
+    background: var(--surface-hover);
+    color: var(--text);
+  }}
+  .graph-tool-btn.active {{
+    background: var(--high-bg);
+    color: var(--high);
+    border-color: var(--high-ring);
+  }}
+  .graph-sep {{
+    width: 1px;
+    height: 18px;
+    background: var(--hairline);
+    margin: 0 2px;
+  }}
+  .graph-select {{
+    height: 28px;
+    background: var(--surface-elev);
+    color: var(--text);
+    border: 1px solid var(--hairline);
+    border-radius: 7px;
+    padding: 0 8px;
+    font: inherit;
+    font-size: 12px;
+    max-width: 280px;
+  }}
+  .graph-legend {{
+    position: absolute;
+    bottom: 14px;
+    left: 14px;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 6px 12px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }}
+  .legend-item {{ display: inline-flex; align-items: center; gap: 6px; }}
+  .legend-dash {{
+    width: 12px;
+    height: 10px;
+    border: 1.5px dashed var(--high);
+    border-radius: 3px;
+    display: inline-block;
+  }}
+  .graph-viewport {{
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+  }}
+  .graph-viewport.dragging {{ cursor: grabbing; }}
+  #attack-graph {{
+    width: 100%;
+    height: 100%;
+    display: block;
+    user-select: none;
+  }}
+  .lane-header-text {{
+    fill: var(--text-tertiary);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }}
+  .lane-divider {{
+    stroke: var(--hairline);
+    stroke-dasharray: 4 5;
+  }}
+  .graph-edge {{
+    fill: none;
+    stroke: var(--edge-default);
+    stroke-width: 1.4;
+    transition: opacity 0.2s ease, stroke 0.2s ease;
+  }}
+  .graph-edge.chain {{
+    stroke: var(--crit);
+    stroke-width: 2;
+    opacity: 0.85;
+  }}
+  .graph-edge.active-flow {{
+    stroke: var(--crit);
+    stroke-width: 2.4;
+    stroke-dasharray: 7 5;
+    animation: edgeFlow 1.1s linear infinite;
+  }}
+  .graph-edge.dim {{ opacity: 0.14; }}
+  @keyframes edgeFlow {{
+    from {{ stroke-dashoffset: 24; }}
+    to {{ stroke-dashoffset: 0; }}
+  }}
+  .node-g {{ cursor: pointer; transition: opacity 0.2s ease; }}
+  .node-g.dim {{ opacity: 0.22; }}
+  .node-rect {{
+    fill: var(--node-fill);
+    stroke: var(--hairline-strong);
+    stroke-width: 1.25;
+  }}
+  .node-rect.chain {{ fill: var(--node-fill-chain); }}
+  .node-rect.role-entry_point {{ stroke: var(--crit-ring); }}
+  .node-rect.role-pivot {{ stroke: var(--high-ring); }}
+  .node-rect.role-crown_jewel {{ stroke: var(--jewel-ring); }}
+  .node-rect.selected {{
+    stroke: var(--accent);
+    stroke-width: 2.2;
+  }}
+  .cp-ring {{
+    fill: none;
+    stroke: var(--high);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 4;
+    opacity: 0.9;
+  }}
+  .node-title {{
+    fill: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }}
+  .node-sub {{
+    fill: var(--text-tertiary);
+    font-size: 10.5px;
+    font-weight: 500;
+  }}
+  .node-badge-text {{
+    font-size: 9.5px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+  }}
+
+  /* Right Frosted Inspector Drawer */
+  .inspector-drawer {{
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    bottom: 14px;
+    width: 340px;
+    z-index: 15;
+    background: var(--surface-glass);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow-float);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    transform: translateX(368px);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  }}
+  .inspector-drawer.open {{
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+  }}
+  .drawer-head {{
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--hairline);
+  }}
+  .drawer-title {{
+    font-size: 13.5px;
+    font-weight: 640;
+    word-break: break-word;
+    margin: 0;
+  }}
+  .drawer-sec {{
+    padding: 14px 0;
+    border-bottom: 1px solid var(--hairline);
+  }}
+  .drawer-sec:last-child {{ border-bottom: 0; padding-bottom: 0; }}
+  .drawer-kv {{
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    margin-bottom: 7px;
+  }}
+  .drawer-kv:last-child {{ margin-bottom: 0; }}
+  .drawer-k {{ color: var(--text-tertiary); }}
+  .drawer-v {{ color: var(--text); text-align: right; word-break: break-word; }}
+  .drawer-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+  }}
+  .drawer-chip {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    background: var(--surface-elev);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    font-size: 11.5px;
+  }}
+  .drawer-cta {{
+    appearance: none;
+    width: 100%;
+    height: 34px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--accent);
+    color: #FFFFFF;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 12px;
+  }}
+  .drawer-cta:hover {{ filter: brightness(1.08); }}
+
+  /* Tab 3: Findings Explorer */
+  .explorer-bar {{
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+  }}
+  .search-wrap {{
+    position: relative;
+    flex: 1;
+    min-width: 240px;
+  }}
+  .search-wrap svg {{
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    color: var(--text-tertiary);
+    pointer-events: none;
+  }}
+  .search-input {{
+    width: 100%;
+    height: 34px;
+    padding: 0 36px 0 34px;
+    border-radius: 9px;
+    border: 1px solid var(--hairline);
+    background: var(--surface-elev);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 0.16s ease;
+  }}
+  .search-input:focus {{ border-color: var(--accent); }}
+  .kbd-hint {{
+    position: absolute;
+    right: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    border: 1px solid var(--hairline);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 17px;
+  }}
+  .sev-pills {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--seg-bg);
+    border: 1px solid var(--hairline);
+    border-radius: 9px;
+    padding: 3px;
+  }}
+  .filter-pill {{
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 560;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }}
+  .filter-pill:hover {{ color: var(--text); }}
+  .filter-pill.active {{
+    background: var(--seg-pill);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  }}
+  .filter-select {{
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid var(--hairline);
+    background: var(--surface-elev);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+  }}
+  .findings-list {{
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    background: var(--surface);
+    overflow: hidden;
+  }}
+  .finding-row {{
+    border-bottom: 1px solid var(--hairline);
+  }}
+  .finding-row:last-child {{ border-bottom: 0; }}
+  .finding-summary {{
+    width: 100%;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    display: grid;
+    grid-template-columns: 12px 108px minmax(0, 1fr) auto 18px;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 16px;
+    cursor: pointer;
+    transition: background 0.14s ease;
+  }}
+  .finding-summary:hover {{ background: var(--surface-elev); }}
+  .finding-main {{ min-width: 0; }}
+  .finding-title {{
+    font-size: 13.5px;
+    font-weight: 560;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .finding-sub {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 3px;
+    color: var(--text-tertiary);
+    font-size: 11.5px;
+  }}
+  .finding-badges {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }}
+  .chevron {{
+    width: 15px;
+    height: 15px;
+    color: var(--text-tertiary);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }}
+  .finding-row.open .chevron {{ transform: rotate(90deg); }}
+  .finding-body {{
+    display: none;
+    padding: 0 16px 18px 40px;
+    background: var(--surface-elev);
+    border-top: 1px solid var(--hairline);
+  }}
+  .finding-row.open .finding-body {{ display: block; }}
+  .finding-grid {{
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 18px;
+    padding-top: 14px;
+  }}
+  .finding-desc {{
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    margin: 0 0 10px;
+  }}
+  .finding-evidence {{
+    font-size: 12px;
+    padding: 8px 10px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    color: var(--text);
+    word-break: break-word;
+  }}
+  .finding-tags {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }}
+  .steps-list {{
+    margin: 6px 0 12px;
+    padding-left: 18px;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+  }}
+  .steps-list li {{ margin-bottom: 4px; }}
+  .code-box {{
+    background: var(--surface-code);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    overflow: hidden;
+  }}
+  .code-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11px;
+    color: rgba(245, 245, 247, 0.55);
+  }}
+  .copy-btn {{
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #F5F5F7;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 550;
+    padding: 2px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }}
+  .copy-btn:hover {{ background: rgba(255, 255, 255, 0.12); }}
+  .code-box pre {{
+    margin: 0;
+    padding: 12px;
+    color: var(--code-text);
+    overflow-x: auto;
+    font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+  }}
+  .empty-state {{
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-tertiary);
+    font-size: 13px;
+  }}
+
+  /* Tab 4: Compliance Matrix */
+  .comp-summary-strip {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 16px 0 18px;
+  }}
+  .comp-stat {{
+    background: var(--surface-elev);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    padding: 12px 16px;
+  }}
+  .comp-stat-label {{ font-size: 11px; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.05em; }}
+  .comp-stat-val {{ font-size: 24px; font-weight: 660; letter-spacing: -0.025em; margin-top: 3px; }}
+  .rule-jump-btn {{
+    appearance: none;
+    border: 1px solid var(--crit-ring);
+    background: var(--crit-bg);
+    color: var(--crit);
+    font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin: 2px 4px 2px 0;
+  }}
+  .rule-jump-btn:hover {{ filter: brightness(1.12); }}
+
+  /* Responsive */
+  @media (max-width: 1160px) {{
+    .topbar {{ grid-template-columns: auto auto auto; gap: 10px; padding: 0 16px; }}
+    .meta-strip, .target-label {{ display: none; }}
+    .span-5, .span-7 {{ grid-column: span 12; }}
+    .comp-snap-grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+    .finding-grid {{ grid-template-columns: 1fr; }}
+  }}
+  @media (max-width: 780px) {{
+    main {{ padding: 16px 14px 40px; }}
+    .sev-grid, .surface-foot, .comp-summary-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .comp-snap-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .finding-summary {{ grid-template-columns: 12px 92px minmax(0, 1fr) 16px; }}
+    .finding-badges {{ display: none; }}
+  }}
+
+  /* Print / PDF Stylesheet */
+  @media print {{
+    :root, html[data-theme="dark"], html[data-theme="light"] {{
+      --bg: #FFFFFF; --surface: #FFFFFF; --surface-elev: #F7F7F8;
+      --surface-code: #F4F4F6; --code-text: #1D1D1F;
+      --text: #1D1D1F; --text-secondary: #48484A; --text-tertiary: #6E6E73;
+      --hairline: rgba(0, 0, 0, 0.12); --hairline-strong: rgba(0, 0, 0, 0.22);
+      --crit: #B30012; --high: #A63B00; --med: #8A4B00; --accent: #0055B3; --ok: #146C2E; --jewel: #6E328A;
+      --shadow-card: none; --shadow-float: none; --specular: none;
+    }}
+    body {{ background: #FFFFFF; color: #1D1D1F; }}
+    .topbar, .graph-toolbar, .graph-legend, .inspector-drawer, .explorer-bar, .copy-btn, .link-btn {{ display: none !important; }}
+    .tab-panel {{ display: block !important; page-break-after: always; }}
+    .tab-panel:last-child {{ page-break-after: auto; }}
+    .card, .findings-list {{ box-shadow: none !important; break-inside: avoid; }}
+    .finding-body {{ display: block !important; }}
+    .graph-shell {{ height: auto; max-height: none; background-image: none; }}
+    main {{ max-width: 100%; padding: 0; }}
+  }}
 </style>
 </head>
 <body>
-<header>
-  <div>
-    <h1>Infera Offline Cloud &amp; AI Security Platform</h1>
-    <div class="meta">Target: <span class="mono">{target_esc}</span> &middot; v{html.escape(__version__)} &middot; Files: {result.scanned_files} &middot; Resources: {result.resource_count} &middot; Edges: {result.edge_count} &middot; Rules: {result.rule_count} &middot; {result.elapsed_ms} ms</div>
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polygon points="12 2.5 20.5 7.4 20.5 16.6 12 21.5 3.5 16.6 3.5 7.4" />
+      <circle cx="12" cy="8.4" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="8.6" cy="14.6" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="15.4" cy="14.6" r="1.4" fill="currentColor" stroke="none" />
+      <line x1="12" y1="9.8" x2="9.4" y2="13.4" stroke-width="1.4" />
+      <line x1="12" y1="9.8" x2="14.6" y2="13.4" stroke-width="1.4" />
+      <line x1="10" y1="14.6" x2="14" y2="14.6" stroke-width="1.4" />
+    </svg>
+    <span class="brand-name">infera</span>
+    <span class="ver-pill mono">v{version_esc}</span>
+    <span class="target-label mono" title="{target_esc}">{target_esc}</span>
   </div>
-  <div class="mono" style="font-size:12px;color:#a5b4fc;">100% Offline &middot; Zero CDN</div>
+
+  <nav class="segmented" role="tablist" aria-label="Report views">
+    <div class="seg-indicator" id="seg-indicator"></div>
+    <button class="seg-btn active" role="tab" data-tab="overview">Overview</button>
+    <button class="seg-btn" role="tab" data-tab="graph">Attack Graph</button>
+    <button class="seg-btn" role="tab" data-tab="findings">Findings</button>
+    <button class="seg-btn" role="tab" data-tab="compliance">Compliance</button>
+  </nav>
+
+  <div class="topbar-right">
+    <span class="meta-strip mono tabular">{result.rule_count} rules &middot; offline &middot; {result.elapsed_ms} ms</span>
+    <button class="icon-btn square" id="theme-toggle" title="Toggle appearance" aria-label="Toggle light and dark theme">
+      <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4" />
+        <line x1="12" y1="2.5" x2="12" y2="5" /><line x1="12" y1="19" x2="12" y2="21.5" />
+        <line x1="4.9" y1="4.9" x2="6.7" y2="6.7" /><line x1="17.3" y1="17.3" x2="19.1" y2="19.1" />
+        <line x1="2.5" y1="12" x2="5" y2="12" /><line x1="19" y1="12" x2="21.5" y2="12" />
+        <line x1="4.9" y1="19.1" x2="6.7" y2="17.3" /><line x1="17.3" y1="6.7" x2="19.1" y2="4.9" />
+      </svg>
+      <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none">
+        <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />
+      </svg>
+    </button>
+    <button class="icon-btn" id="print-btn" title="Print or export PDF">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 9 6 3 18 3 18 9" />
+        <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+        <rect x="6" y="14" width="12" height="7" rx="1" />
+      </svg>
+      <span>Print / PDF</span>
+    </button>
+  </div>
 </header>
 
-<nav class="tabs">
-  <button class="active" onclick="switchTab('exec', this)">Executive Overview</button>
-  <button onclick="switchTab('graph', this)">Interactive Attack Graph</button>
-  <button onclick="switchTab('findings', this)">Findings &amp; Auto-Fix</button>
-  <button onclick="switchTab('compliance', this)">Compliance Matrix</button>
-</nav>
-
 <main>
-  <section id="tab-exec" class="tab-panel active">
-    <div class="exec-top">
-      <div class="card gauge-box">
-        <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.7px;">Blast Radius Score</div>
-        <svg width="160" height="110" viewBox="0 0 120 90">
-          <path d="M 15 75 A 45 45 0 1 1 105 75" fill="none" stroke="#1e293b" stroke-width="12" stroke-linecap="round" />
-          <path d="M 15 75 A 45 45 0 1 1 105 75" fill="none" stroke="{gauge_color}" stroke-width="12" stroke-linecap="round" stroke-dasharray="{gauge_dash} 283" />
-          <text x="60" y="64" text-anchor="middle" fill="#f1f5f9" font-size="22" font-weight="bold">{br.score}</text>
-          <text x="60" y="80" text-anchor="middle" fill="#94a3b8" font-size="10">GRADE {html.escape(br.grade)}</text>
-        </svg>
-        <div class="muted" style="font-size:12px;">Entry: {br.entry_point_count} &middot; Pivots: {br.pivot_count} &middot; Jewels: {br.crown_jewel_count}</div>
-      </div>
-      <div class="kpi-grid" style="margin:0;">
-        <div class="card kpi" style="margin:0;"><div class="label">Critical</div><div class="value" style="color:var(--critical)">{counts[Severity.CRITICAL]}</div></div>
-        <div class="card kpi" style="margin:0;"><div class="label">High</div><div class="value" style="color:var(--high)">{counts[Severity.HIGH]}</div></div>
-        <div class="card kpi" style="margin:0;"><div class="label">Medium</div><div class="value" style="color:var(--medium)">{counts[Severity.MEDIUM]}</div></div>
-        <div class="card kpi" style="margin:0;"><div class="label">Low</div><div class="value" style="color:var(--low)">{counts[Severity.LOW]}</div></div>
-        <div class="card kpi" style="margin:0;"><div class="label">Attack Chains</div><div class="value" style="color:#fb7185">{br.total_chains}</div></div>
-        <div class="card kpi" style="margin:0;"><div class="label">Active / Baselined</div><div class="value">{len(active)} <span class="muted" style="font-size:16px">/ {len(result.baselined_findings)}</span></div></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Top Chokepoints — Remediation ROI</h2>
-      <div class="cp-grid" id="chokepoint-cards"></div>
-    </div>
-  </section>
-
-  <section id="tab-graph" class="tab-panel">
-    <div class="card">
-      <h2>Interactive Multi-Domain Attack Graph</h2>
-      <div class="legend">
-        <span><i class="dot" style="background:#ef4444"></i>Entry Point</span>
-        <span><i class="dot" style="background:#f59e0b"></i>Pivot / Chokepoint (dashed)</span>
-        <span><i class="dot" style="background:#a855f7"></i>Crown Jewel</span>
-        <span><i class="dot" style="background:#64748b"></i>Standard Node</span>
-      </div>
-      <div class="graph-layout">
-        <div class="svg-wrap">
-          <svg id="attack-graph" width="{svg_w}" height="{svg_h}" viewBox="0 0 {svg_w} {svg_h}" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#64748b"/></marker>
-              <marker id="arrow-chain" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#ef4444"/></marker>
-            </defs>
+  <!-- TAB 1: OVERVIEW -->
+  <section id="tab-overview" class="tab-panel active">
+    <div class="bento">
+      <div class="card gauge-card span-5">
+        <div class="card-title-row">
+          <span class="card-label">Blast Radius</span>
+          <span class="pill pill-{gauge_cls} mono">GRADE {html.escape(br.grade)}</span>
+        </div>
+        <div class="gauge-wrap">
+          <svg class="gauge-svg" viewBox="0 0 220 162" aria-label="Blast radius score {br.score} out of 100">
+            {ticks_svg}
+            <path d="M 49.4 143 A 70 70 0 1 1 170.6 143" class="gauge-track" />
+            <path d="M 49.4 143 A 70 70 0 1 1 170.6 143" class="gauge-arc {gauge_cls}" stroke-dasharray="{arc_filled} {arc_len}" />
+            <text x="110" y="108" text-anchor="middle" class="gauge-score tabular">{br.score}</text>
+            <text x="110" y="129" text-anchor="middle" class="gauge-denom tabular">of 100 exposure index</text>
           </svg>
         </div>
-        <div class="inspector" id="node-inspector">
-          <h3 style="margin-top:0">Node Inspector</h3>
-          <p class="muted">Click or hover a node to inspect its role, downstream crown-jewel impact, and connected attack chains.</p>
+        <div class="mini-stats">
+          <div>
+            <div class="mini-stat-label">Entry Points</div>
+            <div class="mini-stat-val tabular">{br.entry_point_count}</div>
+          </div>
+          <div>
+            <div class="mini-stat-label">Pivots</div>
+            <div class="mini-stat-val tabular">{br.pivot_count}</div>
+          </div>
+          <div>
+            <div class="mini-stat-label">Crown Jewels</div>
+            <div class="mini-stat-val tabular">{br.crown_jewel_count}</div>
+          </div>
         </div>
       </div>
-    </div>
-  </section>
 
-  <section id="tab-findings" class="tab-panel">
-    <div class="card">
-      <h2>Findings &amp; Auto-Fix Explorer</h2>
-      <div class="filters">
-        <select id="f-sev"><option value="">All Severities</option><option value="critical">CRITICAL</option><option value="high">HIGH</option><option value="medium">MEDIUM</option><option value="low">LOW</option></select>
-        <select id="f-prov"><option value="">All Providers</option>{provider_opts}</select>
-        <select id="f-status"><option value="active">Active</option><option value="">All Statuses</option><option value="baselined">Baselined</option><option value="suppressed">Suppressed</option></select>
-        <input type="text" id="f-q" placeholder="Search rule, resource, OWASP, ATLAS..." style="min-width:260px" />
+      <div class="card surface-card span-7">
+        <div>
+          <div class="card-title-row">
+            <span class="card-label">Findings &amp; Attack Surface</span>
+            <span class="card-sub mono tabular">{result.scanned_files} files &middot; {result.resource_count} resources &middot; {result.edge_count} edges</span>
+          </div>
+          <div class="stacked-bar" aria-label="Severity distribution">
+            {f'<div class="seg-crit" style="width:{pct_crit}%"></div>' if pct_crit > 0 else ''}
+            {f'<div class="seg-high" style="width:{pct_high}%"></div>' if pct_high > 0 else ''}
+            {f'<div class="seg-med" style="width:{pct_med}%"></div>' if pct_med > 0 else ''}
+            {f'<div class="seg-low" style="width:{pct_low}%"></div>' if pct_low > 0 else ''}
+          </div>
+          <div class="sev-grid">
+            <button class="sev-tile" data-jump-sev="critical">
+              <div class="sev-head"><span class="sev-dot" style="background:var(--crit)"></span>Critical</div>
+              <div class="sev-num tabular">{counts[Severity.CRITICAL]}</div>
+              <div class="sev-pct tabular">{pct_crit:.0f}% of active</div>
+            </button>
+            <button class="sev-tile" data-jump-sev="high">
+              <div class="sev-head"><span class="sev-dot" style="background:var(--high)"></span>High</div>
+              <div class="sev-num tabular">{counts[Severity.HIGH]}</div>
+              <div class="sev-pct tabular">{pct_high:.0f}% of active</div>
+            </button>
+            <button class="sev-tile" data-jump-sev="medium">
+              <div class="sev-head"><span class="sev-dot" style="background:var(--med)"></span>Medium</div>
+              <div class="sev-num tabular">{counts[Severity.MEDIUM]}</div>
+              <div class="sev-pct tabular">{pct_med:.0f}% of active</div>
+            </button>
+            <button class="sev-tile" data-jump-sev="low">
+              <div class="sev-head"><span class="sev-dot" style="background:var(--accent)"></span>Low</div>
+              <div class="sev-num tabular">{counts[Severity.LOW]}</div>
+              <div class="sev-pct tabular">{pct_low:.0f}% of active</div>
+            </button>
+          </div>
+        </div>
+        <div class="surface-foot">
+          <div>
+            <div class="foot-item-label">Attack Chains</div>
+            <div class="foot-item-val tabular">{br.total_chains}</div>
+          </div>
+          <div>
+            <div class="foot-item-label">Active Findings</div>
+            <div class="foot-item-val tabular">{total_active}</div>
+          </div>
+          <div>
+            <div class="foot-item-label">Baselined</div>
+            <div class="foot-item-val tabular">{baselined_count}</div>
+          </div>
+          <div>
+            <div class="foot-item-label">Suppressed</div>
+            <div class="foot-item-val tabular">{suppressed_count}</div>
+          </div>
+        </div>
       </div>
-      <table>
-        <thead><tr><th>Severity</th><th>Rule</th><th>Provider</th><th>Resource &amp; Location</th><th>Details &amp; Patch</th></tr></thead>
-        <tbody id="findings-body"></tbody>
-      </table>
+
+      <div class="card span-12">
+        <div class="card-title-row">
+          <div>
+            <span class="card-label">Top Chokepoints</span>
+            <h2 class="card-heading" style="margin-top:3px">Remediation ROI</h2>
+          </div>
+          <span class="card-sub">Highest-leverage nodes ranked by attack paths broken</span>
+        </div>
+        <div class="table-wrap">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Resource</th>
+                <th>Role</th>
+                <th>Path Reduction</th>
+                <th style="text-align:right">Downstream Jewels</th>
+                <th style="text-align:right">Action</th>
+              </tr>
+            </thead>
+            <tbody id="chokepoint-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="span-12">
+        <div class="comp-snap-grid" id="comp-snap-grid"></div>
+      </div>
     </div>
   </section>
 
+  <!-- TAB 2: INTERACTIVE ATTACK GRAPH -->
+  <section id="tab-graph" class="tab-panel">
+    <div class="graph-shell" id="graph-shell">
+      <div class="graph-toolbar">
+        <button class="graph-tool-btn" id="g-zoom-in" title="Zoom in" aria-label="Zoom in">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button class="graph-tool-btn" id="g-zoom-out" title="Zoom out" aria-label="Zoom out">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button class="graph-tool-btn" id="g-fit" title="Fit graph to view">Fit</button>
+        <div class="graph-sep"></div>
+        <button class="graph-tool-btn active" id="g-chokepoints" title="Highlight chokepoint nodes">Chokepoints</button>
+        <div class="graph-sep"></div>
+        <select class="graph-select" id="g-chain-select" aria-label="Filter by attack chain">
+          <option value="">All Attack Paths</option>
+          {chain_opts}
+        </select>
+      </div>
+
+      <div class="graph-viewport" id="graph-viewport">
+        <svg id="attack-graph" viewBox="0 0 {svg_w} {svg_h}" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow-def" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+              <path d="M1,1 L7,4 L1,7 z" fill="var(--edge-default)" />
+            </marker>
+            <marker id="arrow-chain" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+              <path d="M1,1 L7,4 L1,7 z" fill="var(--crit)" />
+            </marker>
+          </defs>
+          <g id="graph-pan-zoom"></g>
+        </svg>
+      </div>
+
+      <div class="graph-legend">
+        <span class="legend-item"><span class="sev-dot" style="background:var(--crit)"></span>Entry Point</span>
+        <span class="legend-item"><span class="sev-dot" style="background:var(--high)"></span>Pivot</span>
+        <span class="legend-item"><span class="sev-dot" style="background:var(--jewel)"></span>Crown Jewel</span>
+        <span class="legend-item"><span class="legend-dash"></span>Chokepoint</span>
+      </div>
+
+      <aside class="inspector-drawer" id="node-inspector" aria-label="Node inspector">
+        <div class="drawer-head">
+          <div>
+            <div class="card-label" id="ins-role-label">Inspector</div>
+            <h3 class="drawer-title mono" id="ins-title">Select a node</h3>
+          </div>
+          <button class="icon-btn square" id="ins-close" title="Close inspector" aria-label="Close inspector">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div id="ins-body"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- TAB 3: FINDINGS & AUTO-FIX EXPLORER -->
+  <section id="tab-findings" class="tab-panel">
+    <div class="explorer-bar">
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        <input type="text" id="f-q" class="search-input" placeholder="Search rule, resource, file, or framework..." />
+        <span class="kbd-hint mono">/</span>
+      </div>
+      <div class="sev-pills" id="f-sev-pills" role="group" aria-label="Filter by severity">
+        <button class="filter-pill active" data-sev="">All</button>
+        <button class="filter-pill" data-sev="critical">Critical</button>
+        <button class="filter-pill" data-sev="high">High</button>
+        <button class="filter-pill" data-sev="medium">Medium</button>
+        <button class="filter-pill" data-sev="low">Low</button>
+      </div>
+      <select id="f-prov" class="filter-select" aria-label="Filter by provider">
+        <option value="">All Providers</option>
+        {provider_opts}
+      </select>
+      <select id="f-fw" class="filter-select" aria-label="Filter by framework">
+        <option value="">All Frameworks</option>
+        <option value="owasp">OWASP LLM</option>
+        <option value="atlas">MITRE ATLAS</option>
+        <option value="nist">NIST AI RMF</option>
+        <option value="eu-ai-act">EU AI Act</option>
+        <option value="iso42001">ISO 42001</option>
+      </select>
+      <select id="f-status" class="filter-select" aria-label="Filter by status">
+        <option value="active">Active</option>
+        <option value="">All Statuses</option>
+        <option value="baselined">Baselined</option>
+        <option value="suppressed">Suppressed</option>
+      </select>
+      <span class="card-sub mono tabular" id="f-count"></span>
+    </div>
+    <div class="findings-list" id="findings-list"></div>
+  </section>
+
+  <!-- TAB 4: COMPLIANCE MATRIX -->
   <section id="tab-compliance" class="tab-panel">
     <div class="card">
-      <h2>5-Framework AI Compliance Matrix</h2>
-      <div id="compliance-container"></div>
+      <div class="card-title-row" style="flex-wrap:wrap">
+        <div>
+          <span class="card-label">Governance Mapping</span>
+          <h2 class="card-heading" style="margin-top:3px">Compliance Matrix</h2>
+        </div>
+        <div class="sev-pills" id="comp-fw-pills"></div>
+      </div>
+      <div class="comp-summary-strip" id="comp-summary-strip"></div>
+      <div class="table-wrap">
+        <table class="clean-table">
+          <thead>
+            <tr>
+              <th>Framework</th>
+              <th>Control</th>
+              <th>Status</th>
+              <th>Failing Rules</th>
+              <th>Sample Locations</th>
+            </tr>
+          </thead>
+          <tbody id="comp-tbody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 </main>
@@ -299,157 +1734,719 @@ def render_html_report(result: ScanResult) -> str:
 <script>
 const GRAPH_NODES = {safe_nodes};
 const GRAPH_EDGES = {safe_edges};
+const CHAINS = {safe_chains};
 const FINDINGS = {safe_findings};
 const CHOKEPOINTS = {safe_chokepoints};
 const COMPLIANCE = {safe_compliance};
+const SVG_BASE_W = {svg_w};
+const SVG_BASE_H = {svg_h};
 
-const ROLE_COLOR = {{ entry_point: "#ef4444", pivot: "#f59e0b", crown_jewel: "#a855f7", standard: "#64748b" }};
-function esc(s) {{ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }}
+const THEME_KEY = "infera-theme";
+const ROLE_LABELS = {{
+  entry_point: "Entry Point",
+  pivot: "Pivot",
+  crown_jewel: "Crown Jewel",
+  standard: "Resource"
+}};
+const ROLE_PILL_CLS = {{
+  entry_point: "pill-crit",
+  pivot: "pill-high",
+  crown_jewel: "pill-jewel",
+  standard: "pill-neutral"
+}};
+const SEV_COLOR = {{
+  critical: "var(--crit)",
+  high: "var(--high)",
+  medium: "var(--med)",
+  low: "var(--accent)",
+  ok: "var(--ok)"
+}};
 
-function switchTab(name, btn) {{
-  document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-  document.querySelectorAll("nav.tabs button").forEach(b => b.classList.remove("active"));
-  document.getElementById("tab-" + name).classList.add("active");
-  btn.classList.add("active");
+let activeTab = "overview";
+let activeSevFilter = "";
+let activeCompFw = "all";
+let showChokepoints = true;
+let activeChainId = "";
+let selectedNodeId = null;
+
+// Graph pan/zoom state
+let gScale = 1;
+let gTx = 0;
+let gTy = 0;
+let isDragging = false;
+let dragStartX = 0;
+let dragStartY = 0;
+
+function esc(s) {{
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }}
 
+/* Theme Management */
+function applyTheme(theme) {{
+  const resolved = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", resolved);
+  const sun = document.getElementById("theme-icon-sun");
+  const moon = document.getElementById("theme-icon-moon");
+  if (sun && moon) {{
+    sun.style.display = resolved === "dark" ? "block" : "none";
+    moon.style.display = resolved === "light" ? "block" : "none";
+  }}
+  try {{ localStorage.setItem(THEME_KEY, resolved); }} catch (_) {{}}
+}}
+
+function initTheme() {{
+  let stored = null;
+  try {{ stored = localStorage.getItem(THEME_KEY); }} catch (_) {{}}
+  applyTheme(stored || "dark");
+  document.getElementById("theme-toggle").addEventListener("click", () => {{
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "dark" ? "light" : "dark");
+  }});
+  document.getElementById("print-btn").addEventListener("click", () => window.print());
+}}
+
+/* Segmented Control & Tab Switching */
+function positionSegIndicator() {{
+  const btn = document.querySelector(`.seg-btn[data-tab="${{activeTab}}"]`);
+  const ind = document.getElementById("seg-indicator");
+  if (!btn || !ind) return;
+  ind.style.width = btn.offsetWidth + "px";
+  ind.style.transform = `translateX(${{btn.offsetLeft - 3}}px)`;
+}}
+
+function switchTab(tab) {{
+  activeTab = tab;
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+  const panel = document.getElementById("tab-" + tab);
+  const btn = document.querySelector(`.seg-btn[data-tab="${{tab}}"]`);
+  if (panel) panel.classList.add("active");
+  if (btn) btn.classList.add("active");
+  positionSegIndicator();
+  if (tab === "graph") {{
+    requestAnimationFrame(fitGraph);
+  }}
+}}
+
+function initTabs() {{
+  document.querySelectorAll(".seg-btn").forEach(btn => {{
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  }});
+  window.addEventListener("resize", positionSegIndicator);
+  requestAnimationFrame(positionSegIndicator);
+}}
+
+/* Tab 1: Overview */
 function renderChokepoints() {{
-  const el = document.getElementById("chokepoint-cards");
+  const tbody = document.getElementById("chokepoint-tbody");
   if (!CHOKEPOINTS.length) {{
-    el.innerHTML = '<div class="muted">No multi-hop attack chain chokepoints detected.</div>';
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No multi-hop attack chain chokepoints detected.</td></tr>';
     return;
   }}
-  el.innerHTML = CHOKEPOINTS.map((cp, i) => `
-    <div class="cp-card">
-      <div style="font-weight:700;margin-bottom:4px;">#${{i + 1}} <span class="mono">${{esc(cp.node_address)}}</span></div>
-      <div class="muted" style="font-size:12px;">Role: ${{esc(cp.node_role)}} &middot; Downstream jewels: ${{cp.downstream_crown_jewels}}</div>
-      <div style="margin-top:6px;">${{esc(cp.summary)}}</div>
-    </div>
-  `).join("");
-}}
-
-function renderGraph() {{
-  const svg = document.getElementById("attack-graph");
-  const ns = "http://www.w3.org/2000/svg";
-  const nodeMap = Object.create(null);
-  GRAPH_NODES.forEach(n => nodeMap[n.id] = n);
-
-  GRAPH_EDGES.forEach(edge => {{
-    const s = nodeMap[edge.source], t = nodeMap[edge.target];
-    if (!s || !t) return;
-    const line = document.createElementNS(ns, "line");
-    line.setAttribute("x1", s.x); line.setAttribute("y1", s.y);
-    line.setAttribute("x2", t.x); line.setAttribute("y2", t.y);
-    line.setAttribute("stroke", edge.inChain ? "#ef4444" : "#475569");
-    line.setAttribute("stroke-width", edge.inChain ? "2.4" : "1.3");
-    line.setAttribute("marker-end", edge.inChain ? "url(#arrow-chain)" : "url(#arrow)");
-    svg.appendChild(line);
-    const lbl = document.createElementNS(ns, "text");
-    lbl.setAttribute("x", (s.x + t.x) / 2); lbl.setAttribute("y", (s.y + t.y) / 2 - 4);
-    lbl.setAttribute("fill", edge.inChain ? "#fca5a5" : "#94a3b8");
-    lbl.setAttribute("font-size", "9.5"); lbl.setAttribute("text-anchor", "middle");
-    lbl.textContent = edge.label;
-    svg.appendChild(lbl);
-  }});
-
-  GRAPH_NODES.forEach(n => {{
-    const g = document.createElementNS(ns, "g");
-    g.setAttribute("class", "node-group");
-    const rect = document.createElementNS(ns, "rect");
-    rect.setAttribute("x", n.x - 95); rect.setAttribute("y", n.y - 26);
-    rect.setAttribute("width", 190); rect.setAttribute("height", 52); rect.setAttribute("rx", 8);
-    rect.setAttribute("fill", n.inChain ? "#2a121b" : "#151d2e");
-    rect.setAttribute("stroke", n.isChokepoint ? "#f59e0b" : (ROLE_COLOR[n.role] || "#64748b"));
-    rect.setAttribute("stroke-width", n.isChokepoint ? "2.8" : (n.inChain ? "2.1" : "1.3"));
-    if (n.isChokepoint) rect.setAttribute("class", "chokepoint-ring");
-    g.appendChild(rect);
-    const t1 = document.createElementNS(ns, "text");
-    t1.setAttribute("x", n.x); t1.setAttribute("y", n.y - 4);
-    t1.setAttribute("fill", "#f1f5f9"); t1.setAttribute("font-size", "11"); t1.setAttribute("font-weight", "bold"); t1.setAttribute("text-anchor", "middle");
-    t1.textContent = n.label.length > 24 ? n.label.slice(0, 22) + "…" : n.label;
-    g.appendChild(t1);
-    const t2 = document.createElementNS(ns, "text");
-    t2.setAttribute("x", n.x); t2.setAttribute("y", n.y + 13);
-    t2.setAttribute("fill", "#94a3b8"); t2.setAttribute("font-size", "9.5"); t2.setAttribute("text-anchor", "middle");
-    t2.textContent = n.role.replace("_", " ").toUpperCase() + (n.isChokepoint ? " * CHOKEPOINT" : "");
-    g.appendChild(t2);
-    const show = () => {{
-      const rel = FINDINGS.filter(f => f.resource === n.address && f.status === "active");
-      document.getElementById("node-inspector").innerHTML = `
-        <h3 style="margin-top:0">${{esc(n.label)}}</h3>
-        <div class="mono muted">${{esc(n.address)}}</div>
-        <p><strong>Role:</strong> ${{esc(n.role)}}<br/>
-           <strong>Chokepoint:</strong> ${{n.isChokepoint ? "YES" : "No"}}<br/>
-           <strong>Downstream Crown Jewels:</strong> ${{n.downstream}}<br/>
-           <strong>Location:</strong> <span class="mono">${{esc(n.file)}}</span></p>
-        <p><strong>Active Findings (${{rel.length}}):</strong> ${{rel.map(f => esc(f.ruleId)).join(", ") || "None"}}</p>`;
-    }};
-    g.addEventListener("click", show); g.addEventListener("mouseenter", show);
-    svg.appendChild(g);
-  }});
-}}
-
-function renderFindings() {{
-  const sev = document.getElementById("f-sev").value;
-  const prov = document.getElementById("f-prov").value;
-  const st = document.getElementById("f-status").value;
-  const q = document.getElementById("f-q").value.trim().toLowerCase();
-  const tbody = document.getElementById("findings-body");
-  const rows = FINDINGS.filter(f => {{
-    if (sev && f.severity !== sev) return false;
-    if (prov && f.provider !== prov) return false;
-    if (st && f.status !== st) return false;
-    if (q && !(f.ruleId + " " + f.title + " " + f.resource + " " + f.evidence + " " + f.owasp.join(" ") + " " + f.atlas.join(" ")).toLowerCase().includes(q)) return false;
-    return true;
-  }});
-  tbody.innerHTML = rows.map((f, i) => `
-    <tr>
-      <td><span class="pill pill-${{esc(f.severity)}}">${{esc(f.severity)}}</span></td>
-      <td class="mono"><strong>${{esc(f.ruleId)}}</strong><br/><span class="muted">${{esc([...f.owasp, ...f.atlas].join(", "))}}</span></td>
-      <td>${{esc(f.provider.toUpperCase())}}<br/><span class="muted" style="font-size:11px">${{esc(f.status)}}</span></td>
-      <td class="mono">${{esc(f.resource)}}<br/><span class="muted">${{esc(f.location)}}</span></td>
-      <td><strong>${{esc(f.title)}}</strong><div class="muted" style="margin:3px 0">${{esc(f.evidence)}}</div>
-        <details><summary>Remediation &amp; Patch</summary>
-          <ul>${{f.steps.map(s => `<li>${{esc(s)}}</li>`).join("")}}</ul>
-          ${{f.patch ? `<pre id="p-${{i}}">${{esc(f.patch)}}</pre><button class="copy-btn" onclick="copyText('p-${{i}}', this)">Copy Patch</button>` : ""}}
-        </details>
-      </td>
-    </tr>`).join("") || '<tr><td colspan="5" class="muted">No matching findings.</td></tr>';
-}}
-
-function renderCompliance() {{
-  const el = document.getElementById("compliance-container");
-  el.innerHTML = COMPLIANCE.map(fw => {{
-    const pctColor = fw.pass_percentage >= 80 ? "#22c55e" : (fw.pass_percentage >= 50 ? "#eab308" : "#ef4444");
-    const ctrlRows = fw.controls.map(c => `
+  tbody.innerHTML = CHOKEPOINTS.slice(0, 5).map((cp, idx) => {{
+    const rank = String(idx + 1).padStart(2, "0");
+    const roleCls = ROLE_PILL_CLS[cp.node_role] || "pill-neutral";
+    const roleLbl = ROLE_LABELS[cp.node_role] || cp.node_role;
+    const pct = Math.max(0, Math.min(100, Number(cp.reduction_pct || 0)));
+    return `
       <tr>
-        <td class="mono">${{esc(c.control_id)}}</td>
-        <td><span class="pill pill-${{c.status === 'PASS' ? 'pass' : 'fail'}}">${{esc(c.status)}}</span></td>
-        <td class="mono">${{esc(c.failing_rules.join(", ") || "—")}}</td>
-        <td class="mono muted">${{esc(c.failing_locations.slice(0, 4).join(", ") || "—")}}</td>
-      </tr>`).join("");
-    return `<div style="margin-bottom:24px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h3 style="margin:0">${{esc(fw.framework_name)}}</h3>
-        <span class="mono" style="color:${{pctColor}};font-weight:700">${{fw.passed_controls}}/${{fw.total_controls}} (${{fw.pass_percentage.toFixed(1)}}%)</span>
-      </div>
-      <div class="bar-bg"><div class="bar-fill" style="width:${{fw.pass_percentage}}%;background:${{pctColor}}"></div></div>
-      <table style="margin-top:8px"><thead><tr><th>Control</th><th>Status</th><th>Failing Rules</th><th>Sample Locations</th></tr></thead><tbody>${{ctrlRows}}</tbody></table>
-    </div>`;
+        <td class="rank-num mono tabular">${{rank}}</td>
+        <td>
+          <div class="mono" style="font-weight:600">${{esc(cp.node_address)}}</div>
+          <div style="font-size:11.5px;color:var(--text-tertiary);margin-top:2px">${{esc(cp.summary)}}</div>
+        </td>
+        <td><span class="pill ${{roleCls}}">${{esc(roleLbl)}}</span></td>
+        <td>
+          <div class="roi-cell">
+            <div class="bar-track"><div class="bar-fill" style="width:${{pct}}%;background:var(--high)"></div></div>
+            <span class="mono tabular" style="min-width:42px;text-align:right">${{pct.toFixed(0)}}%</span>
+          </div>
+        </td>
+        <td class="mono tabular" style="text-align:right">${{cp.downstream_crown_jewels}}</td>
+        <td style="text-align:right">
+          <button class="link-btn" onclick="inspectNodeFromOverview('${{esc(cp.node_id)}}')">Inspect in Graph</button>
+        </td>
+      </tr>`;
   }}).join("");
 }}
 
-function copyText(id, btn) {{
-  const el = document.getElementById(id);
-  if (!el || !navigator.clipboard) return;
-  navigator.clipboard.writeText(el.textContent);
-  btn.textContent = "Copied!";
-  setTimeout(() => btn.textContent = "Copy Patch", 1200);
+function renderComplianceSnapshot() {{
+  const grid = document.getElementById("comp-snap-grid");
+  grid.innerHTML = COMPLIANCE.map(fw => {{
+    const pct = Number(fw.pass_percentage || 0);
+    const barCls = pct >= 80 ? "ok" : (pct >= 50 ? "med" : "crit");
+    return `
+      <button class="comp-snap-card" onclick="jumpToCompliance('${{esc(fw.framework_key)}}')">
+        <div class="comp-snap-name">${{esc(fw.short_name)}}</div>
+        <div class="comp-snap-pct tabular">${{pct.toFixed(0)}}%</div>
+        <div class="bar-track"><div class="bar-fill ${{barCls}}" style="width:${{pct}}%"></div></div>
+        <div class="comp-snap-meta mono tabular">${{fw.passed_controls}}/${{fw.total_controls}} passed &middot; ${{fw.failed_controls}} failed</div>
+      </button>`;
+  }}).join("");
 }}
 
-["f-sev","f-prov","f-status"].forEach(id => document.getElementById(id).addEventListener("change", renderFindings));
-document.getElementById("f-q").addEventListener("input", renderFindings);
-renderChokepoints(); renderGraph(); renderFindings(); renderCompliance();
+function inspectNodeFromOverview(nodeId) {{
+  switchTab("graph");
+  requestAnimationFrame(() => {{
+    selectedNodeId = nodeId;
+    renderGraph();
+    openInspector(nodeId);
+  }});
+}}
+
+function jumpToFindings(opts) {{
+  if (opts.sev !== undefined) {{
+    activeSevFilter = opts.sev;
+    document.querySelectorAll("#f-sev-pills .filter-pill").forEach(p => {{
+      p.classList.toggle("active", p.dataset.sev === activeSevFilter);
+    }});
+  }}
+  if (opts.query !== undefined) {{
+    document.getElementById("f-q").value = opts.query;
+  }}
+  if (opts.status !== undefined) {{
+    document.getElementById("f-status").value = opts.status;
+  }}
+  renderFindings();
+  switchTab("findings");
+}}
+
+function jumpToCompliance(fwKey) {{
+  activeCompFw = fwKey;
+  renderCompliance();
+  switchTab("compliance");
+}}
+
+/* Tab 2: Attack Graph */
+function roleIconPath(role) {{
+  if (role === "entry_point") {{
+    return '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><line x1="2.5" y1="8" x2="13.5" y2="8" stroke="currentColor" stroke-width="1.2"/>';
+  }}
+  if (role === "crown_jewel") {{
+    return '<rect x="3.5" y="7" width="9" height="6.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4"/>';
+  }}
+  if (role === "pivot") {{
+    return '<polygon points="8,2 14,8 8,14 2,8" fill="none" stroke="currentColor" stroke-width="1.4"/>';
+  }}
+  return '<rect x="3" y="3" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>';
+}}
+
+function updateGraphTransform() {{
+  const g = document.getElementById("graph-pan-zoom");
+  if (g) g.setAttribute("transform", `translate(${{gTx}}, ${{gTy}}) scale(${{gScale}})`);
+}}
+
+function fitGraph() {{
+  const vp = document.getElementById("graph-viewport");
+  if (!vp) return;
+  const rect = vp.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const pad = 28;
+  const sx = (rect.width - pad * 2) / SVG_BASE_W;
+  const sy = (rect.height - pad * 2) / SVG_BASE_H;
+  gScale = Math.max(0.38, Math.min(1.15, Math.min(sx, sy)));
+  gTx = (rect.width - SVG_BASE_W * gScale) / 2;
+  gTy = Math.max(24, (rect.height - SVG_BASE_H * gScale) / 2);
+  updateGraphTransform();
+}}
+
+function renderGraph() {{
+  const container = document.getElementById("graph-pan-zoom");
+  if (!container) return;
+  const ns = "http://www.w3.org/2000/svg";
+  container.innerHTML = "";
+
+  const nodeMap = Object.create(null);
+  GRAPH_NODES.forEach(n => nodeMap[n.id] = n);
+
+  const selectedChain = CHAINS.find(c => c.id === activeChainId) || null;
+  const chainNodeSet = selectedChain ? new Set(selectedChain.nodes) : null;
+  const chainPairSet = new Set();
+  if (selectedChain) {{
+    for (let i = 0; i < selectedChain.nodes.length - 1; i++) {{
+      chainPairSet.add(selectedChain.nodes[i] + "->" + selectedChain.nodes[i + 1]);
+      chainPairSet.add(selectedChain.nodes[i + 1] + "->" + selectedChain.nodes[i]);
+    }}
+  }}
+
+  // Swimlane headers & subtle vertical guides
+  const lanes = [
+    {{ x: 48, label: "Entry Points" }},
+    {{ x: 398, label: "Pivots & Chokepoints" }},
+    {{ x: 748, label: "Crown Jewels" }}
+  ];
+  lanes.forEach((lane, idx) => {{
+    const txt = document.createElementNS(ns, "text");
+    txt.setAttribute("x", lane.x + 124);
+    txt.setAttribute("y", 64);
+    txt.setAttribute("text-anchor", "middle");
+    txt.setAttribute("class", "lane-header-text");
+    txt.textContent = lane.label;
+    container.appendChild(txt);
+    if (idx < 2) {{
+      const ln = document.createElementNS(ns, "line");
+      ln.setAttribute("x1", lane.x + 299);
+      ln.setAttribute("y1", 46);
+      ln.setAttribute("x2", lane.x + 299);
+      ln.setAttribute("y2", SVG_BASE_H - 24);
+      ln.setAttribute("class", "lane-divider");
+      container.appendChild(ln);
+    }}
+  }});
+
+  // Cubic Bezier edges
+  GRAPH_EDGES.forEach(edge => {{
+    const s = nodeMap[edge.source];
+    const t = nodeMap[edge.target];
+    if (!s || !t) return;
+
+    let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
+    if (s.lane === t.lane) {{
+      // Same-lane smooth loop on the right side
+      x1 = s.x + s.w;
+      y1 = s.y + s.h / 2;
+      x2 = t.x + t.w;
+      y2 = t.y + t.h / 2;
+      const offset = 52;
+      cx1 = x1 + offset;
+      cy1 = y1;
+      cx2 = x2 + offset;
+      cy2 = y2;
+    }} else if (s.x < t.x) {{
+      x1 = s.x + s.w;
+      y1 = s.y + s.h / 2;
+      x2 = t.x - 2;
+      y2 = t.y + t.h / 2;
+      const dx = Math.max(60, (x2 - x1) * 0.5);
+      cx1 = x1 + dx;
+      cy1 = y1;
+      cx2 = x2 - dx;
+      cy2 = y2;
+    }} else {{
+      x1 = s.x;
+      y1 = s.y + s.h / 2;
+      x2 = t.x + t.w + 2;
+      y2 = t.y + t.h / 2;
+      const dx = Math.max(60, (x1 - x2) * 0.5);
+      cx1 = x1 - dx;
+      cy1 = y1;
+      cx2 = x2 + dx;
+      cy2 = y2;
+    }}
+
+    const isSelectedEdge = chainPairSet.has(edge.sourceAddress + "->" + edge.targetAddress);
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", `M ${{x1}} ${{y1}} C ${{cx1}} ${{cy1}}, ${{cx2}} ${{cy2}}, ${{x2}} ${{y2}}`);
+    let cls = "graph-edge";
+    if (selectedChain) {{
+      cls += isSelectedEdge ? " active-flow" : " dim";
+    }} else if (edge.inChain) {{
+      cls += " chain";
+    }}
+    path.setAttribute("class", cls);
+    path.setAttribute("marker-end", (isSelectedEdge || (!selectedChain && edge.inChain)) ? "url(#arrow-chain)" : "url(#arrow-def)");
+    const title = document.createElementNS(ns, "title");
+    title.textContent = `${{edge.sourceAddress}} —[${{edge.label}}]→ ${{edge.targetAddress}}`;
+    path.appendChild(title);
+    container.appendChild(path);
+  }});
+
+  // Rounded precision SVG node cards
+  GRAPH_NODES.forEach(n => {{
+    const g = document.createElementNS(ns, "g");
+    const dimmed = chainNodeSet && !chainNodeSet.has(n.address);
+    g.setAttribute("class", "node-g" + (dimmed ? " dim" : ""));
+    g.setAttribute("transform", `translate(${{n.x}}, ${{n.y}})`);
+
+    if (showChokepoints && n.isChokepoint) {{
+      const ring = document.createElementNS(ns, "rect");
+      ring.setAttribute("x", -5);
+      ring.setAttribute("y", -5);
+      ring.setAttribute("width", n.w + 10);
+      ring.setAttribute("height", n.h + 10);
+      ring.setAttribute("rx", 16);
+      ring.setAttribute("class", "cp-ring");
+      g.appendChild(ring);
+    }}
+
+    const rect = document.createElementNS(ns, "rect");
+    rect.setAttribute("width", n.w);
+    rect.setAttribute("height", n.h);
+    rect.setAttribute("rx", 12);
+    rect.setAttribute("class", `node-rect role-${{n.role}}${{n.inChain ? " chain" : ""}}${{selectedNodeId === n.id ? " selected" : ""}}`);
+    g.appendChild(rect);
+
+    const roleColor = n.role === "entry_point" ? "var(--crit)" : (n.role === "crown_jewel" ? "var(--jewel)" : (n.role === "pivot" ? "var(--high)" : "var(--text-tertiary)"));
+    const iconG = document.createElementNS(ns, "g");
+    iconG.setAttribute("transform", "translate(14, 15)");
+    iconG.style.color = roleColor;
+    iconG.innerHTML = roleIconPath(n.role);
+    g.appendChild(iconG);
+
+    const t1 = document.createElementNS(ns, "text");
+    t1.setAttribute("x", 36);
+    t1.setAttribute("y", 27);
+    t1.setAttribute("class", "node-title");
+    t1.textContent = n.label.length > 24 ? n.label.slice(0, 22) + "…" : n.label;
+    g.appendChild(t1);
+
+    const t2 = document.createElementNS(ns, "text");
+    t2.setAttribute("x", 14);
+    t2.setAttribute("y", 49);
+    t2.setAttribute("class", "node-sub");
+    const typeShort = n.type.length > 27 ? n.type.slice(0, 25) + "…" : n.type;
+    t2.textContent = typeShort;
+    g.appendChild(t2);
+
+    if (n.isChokepoint && showChokepoints) {{
+      const badge = document.createElementNS(ns, "text");
+      badge.setAttribute("x", n.w - 12);
+      badge.setAttribute("y", 49);
+      badge.setAttribute("text-anchor", "end");
+      badge.setAttribute("class", "node-badge-text");
+      badge.setAttribute("fill", "var(--high)");
+      badge.textContent = "CHOKE";
+      g.appendChild(badge);
+    }}
+
+    g.addEventListener("click", ev => {{
+      ev.stopPropagation();
+      selectedNodeId = n.id;
+      renderGraph();
+      openInspector(n.id);
+    }});
+    container.appendChild(g);
+  }});
+
+  updateGraphTransform();
+}}
+
+function openInspector(nodeId) {{
+  const node = GRAPH_NODES.find(n => n.id === nodeId);
+  if (!node) return;
+  const drawer = document.getElementById("node-inspector");
+  document.getElementById("ins-role-label").textContent = ROLE_LABELS[node.role] || "Resource";
+  document.getElementById("ins-title").textContent = node.address;
+
+  const incoming = GRAPH_EDGES.filter(e => e.target === node.id);
+  const outgoing = GRAPH_EDGES.filter(e => e.source === node.id);
+  const relFindings = FINDINGS.filter(f => f.resource === node.address && f.status === "active");
+  const cp = CHOKEPOINTS.find(c => c.node_id === node.id);
+
+  const edgeRows = (items, dirKey) => items.length
+    ? items.map(e => `<div class="drawer-chip"><span class="mono" style="overflow:hidden;text-overflow:ellipsis">${{esc(e[dirKey])}}</span><span style="color:var(--text-tertiary);flex-shrink:0">${{esc(e.label)}}</span></div>`).join("")
+    : `<div style="font-size:12px;color:var(--text-tertiary);margin-top:4px">None</div>`;
+
+  const findingRows = relFindings.length
+    ? relFindings.map(f => `<div class="drawer-chip"><span class="mono" style="font-weight:600">${{esc(f.ruleId)}}</span><span class="pill pill-${{f.severity === 'critical' ? 'crit' : (f.severity === 'medium' ? 'med' : f.severity)}}">${{esc(f.severity)}}</span></div>`).join("")
+    : `<div style="font-size:12px;color:var(--text-tertiary);margin-top:4px">No active findings on this node</div>`;
+
+  document.getElementById("ins-body").innerHTML = `
+    <div class="drawer-sec">
+      <div class="drawer-kv"><span class="drawer-k">Type</span><span class="drawer-v mono">${{esc(node.type)}}</span></div>
+      <div class="drawer-kv"><span class="drawer-k">Provider</span><span class="drawer-v">${{esc(node.provider.toUpperCase())}}</span></div>
+      <div class="drawer-kv"><span class="drawer-k">Location</span><span class="drawer-v mono">${{esc(node.file)}}</span></div>
+      <div class="drawer-kv"><span class="drawer-k">Downstream Jewels</span><span class="drawer-v mono tabular">${{node.downstream}}</span></div>
+      ${{cp ? `<div class="drawer-kv"><span class="drawer-k">Path Reduction</span><span class="drawer-v mono tabular" style="color:var(--high);font-weight:600">${{Number(cp.reduction_pct).toFixed(0)}}% (${{cp.chains_broken}}/${{cp.total_chains}} chains)</span></div>` : ""}}
+    </div>
+    <div class="drawer-sec">
+      <div class="card-label">Incoming Paths (${{incoming.length}})</div>
+      <div class="drawer-list">${{edgeRows(incoming, "sourceAddress")}}</div>
+    </div>
+    <div class="drawer-sec">
+      <div class="card-label">Outgoing Paths (${{outgoing.length}})</div>
+      <div class="drawer-list">${{edgeRows(outgoing, "targetAddress")}}</div>
+    </div>
+    <div class="drawer-sec">
+      <div class="card-label">Active Findings (${{relFindings.length}})</div>
+      <div class="drawer-list">${{findingRows}}</div>
+      <button class="drawer-cta" onclick="jumpToFindings({{ query: '${{esc(node.address)}}', sev: '', status: 'active' }})">View Remediation</button>
+    </div>
+  `;
+  drawer.classList.add("open");
+}}
+
+function closeInspector() {{
+  selectedNodeId = null;
+  document.getElementById("node-inspector").classList.remove("open");
+  renderGraph();
+}}
+
+function initGraphControls() {{
+  const vp = document.getElementById("graph-viewport");
+  vp.addEventListener("wheel", ev => {{
+    ev.preventDefault();
+    const rect = vp.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const next = Math.max(0.35, Math.min(2.2, gScale * factor));
+    gTx = mx - (mx - gTx) * (next / gScale);
+    gTy = my - (my - gTy) * (next / gScale);
+    gScale = next;
+    updateGraphTransform();
+  }}, {{ passive: false }});
+
+  vp.addEventListener("mousedown", ev => {{
+    if (ev.button !== 0) return;
+    isDragging = true;
+    dragStartX = ev.clientX - gTx;
+    dragStartY = ev.clientY - gTy;
+    vp.classList.add("dragging");
+  }});
+  window.addEventListener("mousemove", ev => {{
+    if (!isDragging) return;
+    gTx = ev.clientX - dragStartX;
+    gTy = ev.clientY - dragStartY;
+    updateGraphTransform();
+  }});
+  window.addEventListener("mouseup", () => {{
+    isDragging = false;
+    vp.classList.remove("dragging");
+  }});
+
+  document.getElementById("g-zoom-in").addEventListener("click", () => {{
+    gScale = Math.min(2.2, gScale * 1.18);
+    updateGraphTransform();
+  }});
+  document.getElementById("g-zoom-out").addEventListener("click", () => {{
+    gScale = Math.max(0.35, gScale * 0.84);
+    updateGraphTransform();
+  }});
+  document.getElementById("g-fit").addEventListener("click", fitGraph);
+  document.getElementById("g-chokepoints").addEventListener("click", ev => {{
+    showChokepoints = !showChokepoints;
+    ev.currentTarget.classList.toggle("active", showChokepoints);
+    renderGraph();
+  }});
+  document.getElementById("g-chain-select").addEventListener("change", ev => {{
+    activeChainId = ev.target.value;
+    renderGraph();
+  }});
+  document.getElementById("ins-close").addEventListener("click", closeInspector);
+}}
+
+/* Tab 3: Findings Explorer */
+function pillClassForSev(sev) {{
+  if (sev === "critical") return "pill-crit";
+  if (sev === "high") return "pill-high";
+  if (sev === "medium") return "pill-med";
+  return "pill-low";
+}}
+
+function renderFindings() {{
+  const prov = document.getElementById("f-prov").value;
+  const fw = document.getElementById("f-fw").value;
+  const st = document.getElementById("f-status").value;
+  const q = document.getElementById("f-q").value.trim().toLowerCase();
+
+  const rows = FINDINGS.filter(f => {{
+    if (activeSevFilter && f.severity !== activeSevFilter) return false;
+    if (prov && f.provider !== prov) return false;
+    if (fw && !f.frameworks.includes(fw)) return false;
+    if (st && f.status !== st) return false;
+    if (q) {{
+      const hay = [
+        f.ruleId, f.title, f.resource, f.location, f.evidence,
+        ...f.owasp, ...f.atlas, ...f.nist, ...f.euAiAct, ...f.iso42001
+      ].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }}
+    return true;
+  }});
+
+  document.getElementById("f-count").textContent = `${{rows.length}} shown`;
+  const list = document.getElementById("findings-list");
+  if (!rows.length) {{
+    list.innerHTML = '<div class="empty-state">No findings match the current filters.</div>';
+    return;
+  }}
+
+  list.innerHTML = rows.map((f, i) => {{
+    const fwTags = [
+      ...f.owasp.map(x => `<span class="pill pill-neutral mono">${{esc(x)}}</span>`),
+      ...f.atlas.map(x => `<span class="pill pill-neutral mono">${{esc(x)}}</span>`),
+      ...f.nist.map(x => `<span class="pill pill-neutral mono">NIST ${{esc(x)}}</span>`),
+      ...f.euAiAct.map(x => `<span class="pill pill-neutral mono">EU ${{esc(x)}}</span>`),
+      ...f.iso42001.map(x => `<span class="pill pill-neutral mono">ISO ${{esc(x)}}</span>`)
+    ].join("");
+    const shortTag = f.owasp[0] || f.atlas[0] || "";
+    return `
+      <div class="finding-row" data-idx="${{i}}">
+        <button class="finding-summary" type="button" onclick="toggleFinding(this)">
+          <span class="sev-dot" style="background:${{SEV_COLOR[f.severity] || 'var(--accent)'}}"></span>
+          <span class="mono" style="font-weight:600">${{esc(f.ruleId)}}</span>
+          <div class="finding-main">
+            <div class="finding-title">${{esc(f.title)}}</div>
+            <div class="finding-sub">
+              <span class="mono">${{esc(f.resource)}}</span>
+              <span>&middot;</span>
+              <span class="mono">${{esc(f.location)}}</span>
+            </div>
+          </div>
+          <div class="finding-badges">
+            ${{f.autoFixable ? '<span class="pill pill-ok">Auto-Fixable</span>' : ''}}
+            <span class="pill pill-neutral">${{esc(f.provider.toUpperCase())}}</span>
+            ${{shortTag ? `<span class="pill pill-neutral mono">${{esc(shortTag)}}</span>` : ''}}
+            <span class="pill ${{pillClassForSev(f.severity)}}">${{esc(f.severity)}}</span>
+          </div>
+          <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+        </button>
+        <div class="finding-body">
+          <div class="finding-grid">
+            <div>
+              <div class="card-label" style="margin-bottom:6px">Analysis</div>
+              <p class="finding-desc">${{esc(f.description)}}</p>
+              <div class="finding-evidence mono">${{esc(f.evidence)}}</div>
+              <div class="finding-tags">${{fwTags}}</div>
+            </div>
+            <div>
+              <div class="card-label">Remediation</div>
+              <ul class="steps-list">${{f.steps.map(s => `<li>${{esc(s)}}</li>`).join("")}}</ul>
+              ${{f.patch ? `
+                <div class="code-box">
+                  <div class="code-head">
+                    <span class="mono">patch</span>
+                    <button type="button" class="copy-btn" onclick="copyPatch('patch-${{i}}', this)">Copy</button>
+                  </div>
+                  <pre id="patch-${{i}}">${{esc(f.patch)}}</pre>
+                </div>` : ""}}
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }}).join("");
+}}
+
+function toggleFinding(btn) {{
+  btn.closest(".finding-row").classList.toggle("open");
+}}
+
+function copyPatch(id, btn) {{
+  const pre = document.getElementById(id);
+  if (!pre) return;
+  const text = pre.textContent;
+  const done = () => {{
+    btn.textContent = "Copied";
+    setTimeout(() => {{ btn.textContent = "Copy"; }}, 1400);
+  }};
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  }} else {{
+    fallbackCopy(text, done);
+  }}
+}}
+
+function fallbackCopy(text, cb) {{
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {{ document.execCommand("copy"); }} catch (_) {{}}
+  document.body.removeChild(ta);
+  cb();
+}}
+
+function initFindingsControls() {{
+  document.querySelectorAll("#f-sev-pills .filter-pill").forEach(pill => {{
+    pill.addEventListener("click", () => {{
+      activeSevFilter = pill.dataset.sev;
+      document.querySelectorAll("#f-sev-pills .filter-pill").forEach(p => p.classList.remove("active"));
+      pill.classList.add("active");
+      renderFindings();
+    }});
+  }});
+  ["f-prov", "f-fw", "f-status"].forEach(id => {{
+    document.getElementById(id).addEventListener("change", renderFindings);
+  }});
+  document.getElementById("f-q").addEventListener("input", renderFindings);
+
+  document.querySelectorAll("[data-jump-sev]").forEach(btn => {{
+    btn.addEventListener("click", () => jumpToFindings({{ sev: btn.dataset.jumpSev, status: "active" }}));
+  }});
+
+  document.addEventListener("keydown", ev => {{
+    const qEl = document.getElementById("f-q");
+    if (ev.key === "/" && document.activeElement !== qEl && activeTab === "findings") {{
+      ev.preventDefault();
+      qEl.focus();
+    }} else if (ev.key === "Escape" && activeTab === "graph" && selectedNodeId) {{
+      closeInspector();
+    }}
+  }});
+}}
+
+/* Tab 4: Compliance Matrix */
+function renderCompliance() {{
+  const pillWrap = document.getElementById("comp-fw-pills");
+  pillWrap.innerHTML = [
+    `<button class="filter-pill ${{activeCompFw === 'all' ? 'active' : ''}}" data-fw="all">All</button>`,
+    ...COMPLIANCE.map(fw => `<button class="filter-pill ${{activeCompFw === fw.framework_key ? 'active' : ''}}" data-fw="${{esc(fw.framework_key)}}">${{esc(fw.short_name)}}</button>`)
+  ].join("");
+  pillWrap.querySelectorAll(".filter-pill").forEach(p => {{
+    p.addEventListener("click", () => {{
+      activeCompFw = p.dataset.fw;
+      renderCompliance();
+    }});
+  }});
+
+  const selected = activeCompFw === "all"
+    ? COMPLIANCE
+    : COMPLIANCE.filter(fw => fw.framework_key === activeCompFw);
+
+  let total = 0, passed = 0, failed = 0;
+  const rows = [];
+  selected.forEach(fw => {{
+    total += fw.total_controls;
+    passed += fw.passed_controls;
+    failed += fw.failed_controls;
+    fw.controls.forEach(c => rows.push({{ fwName: fw.short_name, ctrl: c }}));
+  }});
+  const rate = total > 0 ? ((passed / total) * 100).toFixed(1) : "100.0";
+
+  document.getElementById("comp-summary-strip").innerHTML = `
+    <div class="comp-stat"><div class="comp-stat-label">Controls</div><div class="comp-stat-val tabular">${{total}}</div></div>
+    <div class="comp-stat"><div class="comp-stat-label">Passed</div><div class="comp-stat-val tabular" style="color:var(--ok)">${{passed}}</div></div>
+    <div class="comp-stat"><div class="comp-stat-label">Failed</div><div class="comp-stat-val tabular" style="color:var(--crit)">${{failed}}</div></div>
+    <div class="comp-stat"><div class="comp-stat-label">Pass Rate</div><div class="comp-stat-val tabular">${{rate}}%</div></div>
+  `;
+
+  document.getElementById("comp-tbody").innerHTML = rows.map(item => {{
+    const c = item.ctrl;
+    const ruleBadges = c.failing_rules.length
+      ? c.failing_rules.map(rid => `<button type="button" class="rule-jump-btn" onclick="jumpToFindings({{ query: '${{esc(rid)}}', sev: '', status: 'active' }})">${{esc(rid)}}</button>`).join("")
+      : '<span style="color:var(--text-tertiary)">&mdash;</span>';
+    const locs = c.failing_locations.length
+      ? esc(c.failing_locations.slice(0, 3).join(", ")) + (c.failing_locations.length > 3 ? ` +${{c.failing_locations.length - 3}}` : "")
+      : "&mdash;";
+    return `
+      <tr>
+        <td style="font-weight:560;color:var(--text-secondary);white-space:nowrap">${{esc(item.fwName)}}</td>
+        <td class="mono" style="font-weight:600">${{esc(c.control_id)}}</td>
+        <td><span class="pill ${{c.status === 'PASS' ? 'pill-pass' : 'pill-crit'}}">${{esc(c.status)}}</span></td>
+        <td>${{ruleBadges}}</td>
+        <td class="mono" style="color:var(--text-tertiary)">${{locs}}</td>
+      </tr>`;
+  }}).join("") || '<tr><td colspan="5" class="empty-state">No compliance controls available.</td></tr>';
+}}
+
+/* Initialize */
+initTheme();
+initTabs();
+renderChokepoints();
+renderComplianceSnapshot();
+initGraphControls();
+renderGraph();
+initFindingsControls();
+renderFindings();
+renderCompliance();
 </script>
 </body>
 </html>

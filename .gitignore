@@ -30,6 +30,7 @@ htmlcov/
 *.sarif
 *-report.html
 infera-report.html
+report.html
 .env
 .env.*
 

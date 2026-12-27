@@ -80,3 +80,82 @@ def test_cli_fail_on_none_and_invalid_path(fixtures_dir: Path, tmp_path: Path) -
     init_res = runner.invoke(app, ["init", "--output", str(init_path)])
     assert init_res.exit_code == 0
     assert init_path.exists()
+
+
+def test_cli_ci_smoke_sarif_counts_and_posix_paths(tmp_path: Path) -> None:
+    examples_dir = Path(__file__).resolve().parent.parent / "examples"
+    custom_rules_dir = examples_dir / "custom_rules"
+
+    builtin_sarif = tmp_path / "builtin.sarif"
+    custom_sarif = tmp_path / "custom.sarif"
+
+    builtin_res = runner.invoke(
+        app,
+        ["scan", str(examples_dir), "--format", "sarif", "--output", str(builtin_sarif)],
+    )
+    assert builtin_res.exit_code == 1
+    builtin_data = json.loads(builtin_sarif.read_text(encoding="utf-8"))
+    assert builtin_data["version"] == "2.1.0"
+    assert len(builtin_data["runs"][0]["tool"]["driver"]["rules"]) == 60
+    assert len(builtin_data["runs"][0]["results"]) > 0
+
+    custom_res = runner.invoke(
+        app,
+        [
+            "scan",
+            str(examples_dir),
+            "--rules-dir",
+            str(custom_rules_dir),
+            "--format",
+            "sarif",
+            "--output",
+            str(custom_sarif),
+        ],
+    )
+    assert custom_res.exit_code == 1
+    custom_data = json.loads(custom_sarif.read_text(encoding="utf-8"))
+    assert custom_data["version"] == "2.1.0"
+    assert len(custom_data["runs"][0]["tool"]["driver"]["rules"]) == 62
+    assert len(custom_data["runs"][0]["results"]) > 0
+
+    # Ensure POSIX separators in SARIF URIs across Windows and Linux.
+    for sarif_payload in (builtin_data, custom_data):
+        for res in sarif_payload["runs"][0]["results"]:
+            uri = res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            assert "\\" not in uri
+
+    # Ensure POSIX separators in JSON findings and fingerprints.
+    json_res = runner.invoke(app, ["scan", str(examples_dir), "--format", "json"])
+    assert json_res.exit_code == 1
+    json_data = json.loads(json_res.output)
+    for finding in json_data["findings"]:
+        assert "\\" not in finding["location"]["file_path"]
+        assert finding["fingerprint"]
+
+    # Baseline create + scan with baseline exits 0 on unchanged codebase.
+    baseline_path = tmp_path / "baseline.json"
+    b_create = runner.invoke(
+        app,
+        ["baseline", "create", str(examples_dir), "--output", str(baseline_path)],
+    )
+    assert b_create.exit_code == 0
+    assert baseline_path.exists()
+
+    b_scan = runner.invoke(
+        app,
+        ["scan", str(examples_dir), "--baseline", str(baseline_path)],
+    )
+    assert b_scan.exit_code == 0
+
+    # Compliance and dry-run auto-fix exit 0.
+    comp_res = runner.invoke(
+        app,
+        ["compliance", str(examples_dir), "--framework", "all", "--format", "terminal"],
+    )
+    assert comp_res.exit_code == 0
+
+    fix_res = runner.invoke(
+        app,
+        ["fix", str(examples_dir / "vulnerable_aws_rag"), "--dry-run"],
+    )
+    assert fix_res.exit_code == 0

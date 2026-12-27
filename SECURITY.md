@@ -4,23 +4,24 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` | Yes |
-| `< 0.1.0` | No |
+| `2.0.x` | Yes |
+| `0.2.x` | Security fixes only |
+| `< 0.2.0` | No |
 
 ## Reporting a Vulnerability
 
-Please report suspected security vulnerabilities privately rather than opening a public GitHub issue.
+Report suspected security vulnerabilities privately rather than opening a public GitHub issue.
 
-- Use **GitHub Security Advisories** at [https://github.com/cyberlynxxx/infera/security/advisories](https://github.com/cyberlynxxx/infera/security/advisories) to submit a confidential report.
-- Include reproduction steps, a minimal proof-of-concept configuration file (redacted of any real credentials), affected `infera-sec` version, and expected vs. actual behavior.
+- Open a draft advisory at [https://github.com/cyberlynxxx/infera/security/advisories](https://github.com/cyberlynxxx/infera/security/advisories).
+- Include reproduction steps, a minimal configuration sample with any secrets redacted, the affected version, and expected versus actual behavior.
 
 ## Response Timeline
 
 - **Acknowledgement:** Within 48 hours of receipt.
-- **Triage & Assessment:** Within 5 business days.
-- **Fix & Advisory:** Coordinated release and public credit (if requested) once a patch is verified.
+- **Triage:** Within 5 business days.
+- **Patch & Advisory:** Coordinated release once a fix is verified.
 
-## Security Design Guarantees
+## Runtime Guarantees
 
-- **100% Offline:** `infera` makes zero outbound network calls at runtime and never requires cloud SDK credentials.
-- **Deterministic Parsing:** Configurations are parsed with structured parsers (`python-hcl2`, `PyYAML`, `json`) without executing untrusted code (`yaml.SafeLoader`).
+- **Offline execution:** `infera` performs no outbound network calls at runtime and does not require cloud SDK credentials.
+- **Safe parsing:** YAML is loaded via `yaml.SafeLoader`; HCL, JSON, Helm templates, and CloudFormation intrinsics are evaluated in pure Python without executing external binaries or shell commands.

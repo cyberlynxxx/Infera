@@ -21,6 +21,33 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert "COMPLIANCE" in html_out
     assert "INF-CHN-001" in html_out
 
+    # Apple HIG design system: dark default + light toggle persisted in localStorage + print styles.
+    assert 'data-theme="dark"' in html_out
+    assert 'html[data-theme="light"]' in html_out
+    assert "localStorage" in html_out
+    assert "infera-theme" in html_out
+    assert "@media print" in html_out
+    assert "segmented" in html_out
+
+    # 3-lane swimlane layout, cubic Bezier edges, zoom/pan controls, and inspector drawer.
+    assert "Entry Points" in html_out
+    assert "Pivots & Chokepoints" in html_out
+    assert "Crown Jewels" in html_out
+    assert "C ${cx1} ${cy1}" in html_out
+    assert "g-zoom-in" in html_out
+    assert "g-zoom-out" in html_out
+    assert "g-fit" in html_out
+    assert "node-inspector" in html_out
+
+    # Chokepoint ROI table & Compliance matrix tab.
+    assert "chokepoint-tbody" in html_out
+    assert "comp-tbody" in html_out
+    assert "Auto-Fixable" in html_out
+
+    # No legacy template tells (dark-blue #1e293b cards, thick left-accent border stripes).
+    assert "#1e293b" not in html_out.lower()
+    assert "border-left: 4px" not in html_out.lower()
+
     # Guarantee zero external CDN script/link/stylesheet loads.
     assert not re.search(r'<script[^>]+src=["\']https?://', html_out, re.IGNORECASE)
     assert not re.search(r'<link[^>]+href=["\']https?://', html_out, re.IGNORECASE)
