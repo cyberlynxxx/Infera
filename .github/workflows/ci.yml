@@ -41,14 +41,16 @@ jobs:
 
       - name: Dogfooding smoke checks
         run: |
-          infera version | grep -q "5.0.0"
-          infera version | grep -q "120 rules loaded: 95 resource + 25 attack chains"
+          infera version | grep -q "5.5.1"
+          infera version | grep -q "130 rules loaded: 100 resource + 30 attack chains"
           infera doctor
+          infera bench examples/ --runs 2 --format json
+          infera test-rules examples/custom_rules
           infera rules
           infera rules --list-packs
           infera rules --rules-dir examples/custom_rules
           infera bom examples/ --format cyclonedx --with-vex --output /tmp/ai-bom-vex.json
-          infera simulate examples/ --top 2 --format json
+          infera simulate examples/ --optimal 3 --format json
           infera compliance examples/ --framework all --format terminal
           infera baseline create examples/ --output /tmp/infera-baseline.json
           infera scan examples/ --baseline /tmp/infera-baseline.json
@@ -100,7 +102,7 @@ jobs:
           assert len(bom["vulnerabilities"]) > 0
 
           att = json.load(open("/tmp/gate-att.json", encoding="utf-8"))
-          assert att["tool"]["version"] == "5.0.0" or att.get("infera_version") == "5.0.0" or "5.0.0" in json.dumps(att)
+          assert "5.5.1" in json.dumps(att)
           assert "sha256" in json.dumps(att).lower()
 
           mmd = open("/tmp/infera-query.mmd", encoding="utf-8").read()
@@ -113,20 +115,20 @@ jobs:
 
           builtin = json.load(open("/tmp/infera-builtin.sarif", encoding="utf-8"))
           assert builtin["version"] == "2.1.0"
-          assert len(builtin["runs"][0]["tool"]["driver"]["rules"]) == 120
+          assert len(builtin["runs"][0]["tool"]["driver"]["rules"]) == 130
           assert len(builtin["runs"][0]["results"]) > 0
 
           custom = json.load(open("/tmp/infera-custom.sarif", encoding="utf-8"))
           assert custom["version"] == "2.1.0"
-          assert len(custom["runs"][0]["tool"]["driver"]["rules"]) == 123
+          assert len(custom["runs"][0]["tool"]["driver"]["rules"]) == 133
           assert len(custom["runs"][0]["results"]) > 0
 
           html_doc = open("/tmp/infera-report.html", encoding="utf-8").read()
-          assert "AI-BOM" in html_doc
-          assert "EXPOSURE INDEX" in html_doc
-          assert "Exploitable in Chain" in html_doc
+          assert "cmdk-modal" in html_doc
+          assert "opt-curve-svg" in html_doc
+          assert "graph-minimap" in html_doc
           assert "Copy Mermaid" in html_doc
           assert not re.search(r"<(?:script[^>]+src|link[^>]+href)=[\"']https?://", html_doc, re.I)
           assert "@import url(" not in html_doc.lower()
-          print("Verified v5.0.0: BOM+VEX 1.6, SARIF 2.1.0 (120 built-in, 123 custom), Gate Attestation, Mermaid, and offline HTML")
+          print("Verified v5.5.1: BOM+VEX 1.6, SARIF 2.1.0 (130 built-in, 133 custom), Bench, Optimal-3, test-rules, Gate Attestation, and offline UI v5.5")
           PY

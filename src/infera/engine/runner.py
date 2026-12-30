@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 
 from infera.config import InferaConfig
 from infera.engine.baseline import BaselineFile, apply_baseline, compute_finding_fingerprint
+from infera.engine.cache import DEFAULT_CACHE_DIR_NAME, ParseCache, sha256_file
+from infera.engine.diagnostics import enrich_findings_with_diagnostics
 from infera.engine.git_diff import GitDiffSummary, filter_findings_to_changed_files
 from infera.engine.suppressions import (
     InlineIgnoreDirective,
@@ -27,6 +29,7 @@ from infera.models.graph import BlastRadiusReport, InfrastructureGraph, KillChai
 from infera.models.resource import ResourceNode
 from infera.parsers import BaseParser, default_parsers, supplemental_parsers
 from infera.parsers.base import to_posix_relpath
+from infera.parsers.cross_file import analyze_cross_file_flows
 from infera.parsers.secrets_entropy import scan_git_history_secrets
 from infera.rules import RuleRegistry, build_default_registry
 
@@ -136,6 +139,7 @@ def _parse_single_file(
     extra_parsers: list[BaseParser] | None = None,
     repo_label: str = "",
     path_prefix: str = "",
+    parse_cache: ParseCache | None = None,
 ) -> tuple[bool, list[ResourceNode], list[InlineIgnoreDirective], str | None]:
     matched_parser: BaseParser | None = None
     for parser in parsers:
@@ -149,6 +153,17 @@ def _parse_single_file(
 
     rel_path = to_posix_relpath(file_path, root_dir)
     display_rel = f"{path_prefix}/{rel_path}" if path_prefix else rel_path
+    digest = ""
+    if parse_cache is not None and file_path.is_file():
+        try:
+            digest = sha256_file(file_path)
+            cached = parse_cache.get(display_rel, digest)
+            if cached is not None:
+                c_matched, c_nodes, c_dirs = cached
+                return (c_matched, c_nodes, c_dirs, None)
+        except OSError:
+            digest = ""
+
     directives = scan_inline_ignores(file_path, display_rel)
     logical_repo = _infer_repo_root(file_path, root_dir, repo_label)
     parsed_nodes: list[ResourceNode] = []
@@ -166,6 +181,8 @@ def _parse_single_file(
                 err_msg = f"{display_rel}: {exc}"
 
     if not parsed_nodes and matched_parser is None:
+        if parse_cache is not None and digest and err_msg is None:
+            parse_cache.put(display_rel, digest, False, [], directives)
         return (False, [], directives, err_msg)
 
     adjusted: list[ResourceNode] = []
@@ -178,6 +195,8 @@ def _parse_single_file(
             meta["scope"] = scoped_val
             nid = f"{scoped_val}::{n.address}"
         adjusted.append(n.model_copy(update={"id": nid, "location": loc, "repo_root": logical_repo, "metadata": meta}))
+    if parse_cache is not None and digest and err_msg is None:
+        parse_cache.put(display_rel, digest, True, adjusted, directives)
     return (True, adjusted, directives, err_msg)
 
 
@@ -214,6 +233,8 @@ class ScanRunner:
         git_changed_files: list[str] | None = None,
         scan_git_history: int = 0,
         workers: int = 1,
+        use_cache: bool = False,
+        cache_dir: Path | None = None,
         today: date | None = None,
     ) -> ScanResult:
         t0 = time.perf_counter()
@@ -243,6 +264,11 @@ class ScanRunner:
         parse_errors: list[str] = []
         scanned_files = 0
 
+        parse_cache: ParseCache | None = None
+        if use_cache and not var_files and not helm_values:
+            resolved_cache_dir = cache_dir if cache_dir is not None else (root_dir / DEFAULT_CACHE_DIR_NAME)
+            parse_cache = ParseCache(resolved_cache_dir)
+
         if workers > 1 and len(work_items) > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 outcomes = list(
@@ -254,6 +280,7 @@ class ScanRunner:
                             extra_parsers=self.extra_parsers,
                             repo_label=item[2],
                             path_prefix=item[3],
+                            parse_cache=parse_cache,
                         ),
                         work_items,
                     )
@@ -267,9 +294,13 @@ class ScanRunner:
                     extra_parsers=self.extra_parsers,
                     repo_label=item[2],
                     path_prefix=item[3],
+                    parse_cache=parse_cache,
                 )
                 for item in work_items
             ]
+
+        if parse_cache is not None:
+            parse_cache.save()
 
         for matched, parsed_nodes, directives, err in outcomes:
             if not matched:
@@ -285,6 +316,8 @@ class ScanRunner:
                 t_label = t.name if is_multi else ""
                 for sn in scan_git_history_secrets(t, commits=scan_git_history):
                     nodes.append(sn.model_copy(update={"repo_root": t_label}) if t_label else sn)
+
+        nodes.extend(analyze_cross_file_flows(work_items))
 
         # Sort nodes deterministically before graph construction.
         nodes.sort(key=lambda n: (n.location.file_path, n.location.start_line, n.address))
@@ -323,7 +356,7 @@ class ScanRunner:
             touched_chains = [f for f in touched if f.rule_id.startswith("INF-CHN-")]
             touched_fps = {f.fingerprint for f in touched}
             prior_findings = [f for f in all_findings if f.fingerprint not in touched_fps]
-            prior_br = analyze_blast_radius(graph, prior_findings)
+            prior_br = analyze_blast_radius(graph, prior_findings, _compute_optimization=False)
             git_diff_summary = GitDiffSummary(
                 base_ref=git_diff_base,
                 changed_files=git_changed_files,
@@ -337,6 +370,9 @@ class ScanRunner:
             all_findings = [
                 f for f in all_findings if f.severity.rank >= min_severity.rank
             ]
+
+        extra_roots = {t.name: (t if t.is_dir() else t.parent) for t in targets} if is_multi else None
+        all_findings = enrich_findings_with_diagnostics(all_findings, root_dir, extra_roots=extra_roots)
 
         all_findings.sort(
             key=lambda f: (

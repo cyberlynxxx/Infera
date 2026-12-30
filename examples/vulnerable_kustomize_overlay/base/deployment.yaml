@@ -1,0 +1,24 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prod-vllm-serve
+  namespace: ai-kustomize
+spec:
+  replicas: 2
+  template:
+    metadata:
+      labels:
+        app: prod-vllm-serve
+    spec:
+      serviceAccountName: vllm-runner
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.6.3
+          securityContext:
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          resources:
+            limits:
+              memory: 16Gi
+              nvidia.com/gpu: "1"

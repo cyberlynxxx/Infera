@@ -1,0 +1,11 @@
+resources:
+  - ../../base
+patchesStrategicMerge:
+  - patch-privileged.yaml
+images:
+  - name: vllm/vllm-openai
+    newTag: latest
+secretGenerator:
+  - name: prod-ai-creds
+    envs:
+      - app-secrets.env

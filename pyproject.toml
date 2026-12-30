@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "infera-sec"
-version = "5.0.0"
+version = "5.5.1"
 description = "Offline deterministic static security scanner for Cloud AI & LLM infrastructure."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -58,6 +58,9 @@ infera = "infera.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+infera = ["py.typed"]
 
 [tool.mypy]
 python_version = "3.11"

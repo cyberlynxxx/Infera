@@ -34,6 +34,7 @@ pip install -e ".[dev]"
    - `prompt_agent_audit.py` (`INF-PRM-*`)
    - `secrets_ci_multi.py` (`INF-SEC-*`)
    - `data_governance_ai.py` (`INF-DAT-*`)
+   - `kustomize_crossfile.py` (`INF-KST-*`, `INF-XFL-*`)
    - `attack_chains.py` (`INF-CHN-*`)
 2. **Define metadata and logic:**
    - Unique `rule_id`, `title`, `severity`, `provider`, `target_types`, `compliance` (`owasp_llm` and `mitre_atlas`), `description`, and `remediation` (`steps` and `patch_snippet`).

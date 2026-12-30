@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prod-vllm-serve
+  namespace: ai-kustomize
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers:
+        - name: vllm
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            readOnlyRootFilesystem: false

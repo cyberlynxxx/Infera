@@ -1,4 +1,4 @@
-"""Typer CLI entrypoint for `infera` v5.0.0."""
+"""Typer CLI entrypoint for `infera` v5.5.1."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from infera.compliance import FrameworkKey, evaluate_compliance, render_complian
 from infera.config import ConfigError, default_config_yaml, load_config
 from infera.engine.autofix import run_autofix
 from infera.engine.baseline import BaselineError, create_baseline, load_baseline
+from infera.engine.bench import render_benchmark_json, render_benchmark_terminal, run_benchmark
 from infera.engine.gate import (
     PolicyGateConfig,
     build_attestation_document,
@@ -73,7 +74,12 @@ from infera.reporters import (
     render_terminal_report,
 )
 from infera.rules import RuleRegistry, build_default_registry
-from infera.rules.custom_loader import CustomRuleError, load_custom_rules_from_dir
+from infera.rules.custom_loader import (
+    CustomRuleError,
+    load_custom_rules_from_dir,
+    render_custom_rule_test_terminal,
+    run_custom_rule_tests,
+)
 from infera.rules.packs import POLICY_PACKS, compute_disabled_for_packs
 from infera.ui.server import run_workbench
 
@@ -254,6 +260,10 @@ def scan_command(
         int,
         typer.Option("--workers", min=1, max=16, help="Concurrent parser worker threads."),
     ] = 1,
+    cache: Annotated[
+        bool,
+        typer.Option("--cache/--no-cache", help="Use SHA-256 incremental parse cache (.infera-cache/v5.json)."),
+    ] = False,
     include_chains: Annotated[
         bool,
         typer.Option("--include-chains/--no-chains", help="Enable cross-resource attack chain analysis."),
@@ -336,6 +346,7 @@ def scan_command(
         git_changed_files=changed_files,
         scan_git_history=scan_git_history,
         workers=workers,
+        use_cache=cache,
     )
 
     if output_format is OutputFormat.SARIF:
@@ -496,7 +507,11 @@ def simulate_command(
     ] = None,
     top: Annotated[
         int,
-        typer.Option("--top", min=0, help="Auto-simulate fixing the top N chokepoints."),
+        typer.Option("--top", min=0, help="Auto-simulate fixing the top N greedy chokepoints."),
+    ] = 0,
+    optimal: Annotated[
+        int,
+        typer.Option("--optimal", min=0, max=5, help="Simulate the mathematically optimal k-fix bundle (exact hitting-set)."),
     ] = 0,
     output_format: Annotated[
         SimulateFormat,
@@ -513,11 +528,71 @@ def simulate_command(
         result,
         fix_nodes=fix or [],
         top_chokepoints=top,
+        optimal_k=optimal,
     )
     if output_format is SimulateFormat.JSON:
         typer.echo(render_simulation_json(sim))
     else:
         typer.echo(render_simulation_terminal(sim))
+
+
+@app.command("test-rules")
+def test_rules_command(
+    rules_dir: Annotated[Path, typer.Argument(help="Directory or YAML file containing custom rules.")],
+    fixtures: Annotated[
+        Path | None,
+        typer.Option("--fixtures", help="Directory containing TP/TN fixtures (defaults to <rules_dir>/fixtures)."),
+    ] = None,
+    output_format: Annotated[
+        SimulateFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json."),
+    ] = SimulateFormat.TERMINAL,
+) -> None:
+    """Run automated True Positive / True Negative unit tests against custom YAML rules."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    if not rules_dir.exists():
+        err_console.print(f"[red]Error:[/red] Rules path does not exist: {rules_dir}")
+        raise typer.Exit(code=2)
+    try:
+        report = run_custom_rule_tests(rules_dir, fixtures_dir=fixtures)
+    except CustomRuleError as exc:
+        err_console.print(f"[red]Custom rule test error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if output_format is SimulateFormat.JSON:
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
+    else:
+        typer.echo(render_custom_rule_test_terminal(report))
+    raise typer.Exit(code=0 if report.all_passed else 1)
+
+
+@app.command("bench")
+def bench_command(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(help="One or more directories or files to benchmark."),
+    ],
+    runs: Annotated[
+        int,
+        typer.Option("--runs", min=1, max=20, help="Number of warm-cache benchmark runs."),
+    ] = 5,
+    workers: Annotated[
+        int,
+        typer.Option("--workers", min=1, max=16, help="Concurrent parser worker threads."),
+    ] = 1,
+    output_format: Annotated[
+        SimulateFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json."),
+    ] = SimulateFormat.TERMINAL,
+) -> None:
+    """Benchmark cold vs SHA-256 warm-cache scanning latency, throughput, and peak memory."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+    bm = run_benchmark(paths, runs=runs, workers=workers)
+    if output_format is SimulateFormat.JSON:
+        typer.echo(render_benchmark_json(bm))
+    else:
+        typer.echo(render_benchmark_terminal(bm))
 
 
 @app.command("lsp")

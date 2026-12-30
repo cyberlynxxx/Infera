@@ -43,7 +43,7 @@ def test_html_report_is_self_contained_and_interactive(fixtures_dir: Path) -> No
     assert "g-zoom-100" in html_out
     assert "g-focus-top" in html_out
     assert "g-fit" in html_out
-    assert "Top Chains" in html_out
+    assert "Focused Chain" in html_out
     assert "node-inspector" in html_out
 
     # Chokepoint ROI table, Compliance matrix, AI-BOM tab, Narratives, What-If simulation.

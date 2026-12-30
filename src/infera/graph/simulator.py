@@ -44,6 +44,7 @@ class SimulationResult(BaseModel):
     broken_node_ids: list[str] = Field(default_factory=list)
     broken_edge_keys: list[str] = Field(default_factory=list)
     remaining_chain_rules: list[str] = Field(default_factory=list)
+    risk_curve: list[dict[str, object]] = Field(default_factory=list)
 
 
 def _count_exposed_jewels(
@@ -65,6 +66,7 @@ def simulate_remediation(
     fix_nodes: list[str] | None = None,
     fix_rules: list[str] | None = None,
     top_chokepoints: int = 0,
+    optimal_k: int = 0,
 ) -> SimulationResult:
     """Clone findings/graph state in memory and compute exact What-If risk reduction."""
     node_targets: set[str] = set()
@@ -85,7 +87,11 @@ def simulate_remediation(
         if tok:
             rule_targets.add(tok)
 
-    if top_chokepoints > 0:
+    if optimal_k > 0:
+        for step in result.blast_radius.optimal_plan[:optimal_k]:
+            node_targets.add(step.node_address)
+            node_targets.add(step.node_id)
+    elif top_chokepoints > 0:
         for cp in result.blast_radius.chokepoints[:top_chokepoints]:
             node_targets.add(cp.node_address)
             node_targets.add(cp.node_id)
@@ -123,7 +129,7 @@ def simulate_remediation(
             continue
         remaining_findings.append(f)
 
-    after_br = analyze_blast_radius(result.graph, remaining_findings)
+    after_br = analyze_blast_radius(result.graph, remaining_findings, _compute_optimization=False)
     after_active = [f for f in remaining_findings if not f.suppressed and not f.baselined]
     after_chains = [f for f in after_active if f.rule_id.startswith("INF-CHN-")]
 
@@ -164,6 +170,14 @@ def simulate_remediation(
         broken_node_ids=sorted(matched_node_ids),
         broken_edge_keys=sorted(broken_edge_keys),
         remaining_chain_rules=sorted({c.rule_id for c in after_chains}),
+        risk_curve=[
+            pt.model_dump(mode="json")
+            for pt in (
+                before_br.risk_curve[: optimal_k + 1]
+                if optimal_k > 0 and before_br.risk_curve
+                else before_br.risk_curve
+            )
+        ],
     )
 
 
@@ -210,6 +224,23 @@ def render_simulation_terminal(sim: SimulationResult) -> str:
         f"{sim.crown_jewels_protected} protected",
     )
     console.print(table)
+    if sim.risk_curve and len(sim.risk_curve) > 1:
+        rc_table = Table(title="Risk Reduction Curve", box=box.ASCII, show_lines=False)
+        rc_table.add_column("Step", width=6)
+        rc_table.add_column("Fix Applied", overflow="fold")
+        rc_table.add_column("Score", width=12)
+        rc_table.add_column("Chains Left", width=12)
+        rc_table.add_column("Jewels Saved", width=13)
+        for pt in sim.risk_curve:
+            step = int(str(pt.get("step", 0)))
+            rc_table.add_row(
+                f"#{step}" if step > 0 else "Base",
+                str(pt.get("fix_label", "")),
+                f"{pt.get('score', 0)}/100 ({pt.get('grade', '')})",
+                str(pt.get("chains_remaining", 0)),
+                str(pt.get("crown_jewels_protected", 0)),
+            )
+        console.print(rc_table)
     if sim.broken_chain_rules:
         console.print(f"Broken chain categories: {', '.join(sim.broken_chain_rules)}")
     return buf.getvalue()

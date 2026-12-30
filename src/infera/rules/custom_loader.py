@@ -75,12 +75,17 @@ class MatchCondition(BaseModel):
 
 
 class MatchSpec(BaseModel):
-    """Resource targeting and boolean condition combinators for a custom rule."""
+    """Resource targeting and composable boolean condition combinators (v1 + v2)."""
 
     resource_types: list[str] = Field(min_length=1)
     all_of: list[MatchCondition] = Field(default_factory=list)
     any_of: list[MatchCondition] = Field(default_factory=list)
     none_of: list[MatchCondition] = Field(default_factory=list)
+    all: list[MatchCondition | dict[str, Any]] = Field(default_factory=list)
+    any: list[MatchCondition | dict[str, Any]] = Field(default_factory=list)
+    not_: list[MatchCondition | dict[str, Any]] = Field(default_factory=list, alias="not")
+
+    model_config = {"populate_by_name": True}
 
 
 class GraphMatchSpec(BaseModel):
@@ -104,6 +109,7 @@ class CustomRuleSpec(BaseModel):
     provider: CloudProvider = CloudProvider.MULTI
     owasp_llm: list[str] = Field(default_factory=list)
     mitre_atlas: list[str] = Field(default_factory=list)
+    compliance_tags: dict[str, list[str]] = Field(default_factory=dict)
     description: str = Field(min_length=3)
     remediation: list[str] | str = Field(default_factory=list)
     patch_snippet: str = ""
@@ -239,10 +245,49 @@ def _matches_types(resource_type: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(resource_type, pat) for pat in patterns)
 
 
+def _eval_combinator_item(
+    node: ResourceNode,
+    item: MatchCondition | dict[str, Any],
+) -> tuple[bool, str]:
+    """Evaluate a leaf MatchCondition or nested boolean dict (`all`, `any`, `not`)."""
+    if isinstance(item, MatchCondition):
+        return _evaluate_condition(node, item)
+    if not isinstance(item, dict):
+        return (False, "")
+    if "field" in item and "operator" in item:
+        return _evaluate_condition(node, MatchCondition.model_validate(item))
+    evs: list[str] = []
+    if "all" in item and isinstance(item["all"], list):
+        for sub in item["all"]:
+            ok, ev = _eval_combinator_item(node, sub)
+            if not ok:
+                return (False, "")
+            if ev:
+                evs.append(ev)
+    if "any" in item and isinstance(item["any"], list):
+        sub_evs: list[str] = []
+        for sub in item["any"]:
+            ok, ev = _eval_combinator_item(node, sub)
+            if ok and ev:
+                sub_evs.append(ev)
+        if not sub_evs:
+            return (False, "")
+        evs.extend(sub_evs)
+    if "not" in item and isinstance(item["not"], list):
+        for sub in item["not"]:
+            ok, _ev = _eval_combinator_item(node, sub)
+            if ok:
+                return (False, "")
+    matched = bool(item) and ("all" in item or "any" in item or "not" in item)
+    return (matched, "; ".join(evs) if matched else "")
+
+
 def _compile_resource_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc]:
     assert spec.match is not None
     match = spec.match
     steps = [spec.remediation] if isinstance(spec.remediation, str) else list(spec.remediation)
+    owasp_list = list(dict.fromkeys([*spec.owasp_llm, *spec.compliance_tags.get("owasp_llm", [])]))
+    atlas_list = list(dict.fromkeys([*spec.mitre_atlas, *spec.compliance_tags.get("mitre_atlas", [])]))
     metadata = RuleMetadata(
         rule_id=spec.id,
         title=spec.title,
@@ -250,8 +295,8 @@ def _compile_resource_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc
         provider=spec.provider,
         target_types=list(match.resource_types),
         compliance=ComplianceMapping(
-            owasp_llm=list(spec.owasp_llm),
-            mitre_atlas=list(spec.mitre_atlas),
+            owasp_llm=owasp_list,
+            mitre_atlas=atlas_list,
         ),
         description=spec.description,
         remediation=RemediationPatch(
@@ -273,6 +318,13 @@ def _compile_resource_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc
             if ev:
                 evidences.append(ev)
 
+        for item in match.all:
+            ok, ev = _eval_combinator_item(node, item)
+            if not ok:
+                return []
+            if ev:
+                evidences.append(ev)
+
         if match.any_of:
             any_evs: list[str] = []
             for cond in match.any_of:
@@ -283,12 +335,27 @@ def _compile_resource_rule(spec: CustomRuleSpec) -> tuple[RuleMetadata, RuleFunc
                 return []
             evidences.extend(any_evs)
 
+        if match.any:
+            any2_evs: list[str] = []
+            for item in match.any:
+                ok, ev = _eval_combinator_item(node, item)
+                if ok and ev:
+                    any2_evs.append(ev)
+            if not any2_evs:
+                return []
+            evidences.extend(any2_evs)
+
         for cond in match.none_of:
             ok, _ev = _evaluate_condition(node, cond)
             if ok:
                 return []
 
-        if not match.all_of and not match.any_of and not match.none_of:
+        for item in match.not_:
+            ok, _ev = _eval_combinator_item(node, item)
+            if ok:
+                return []
+
+        if not (match.all_of or match.any_of or match.none_of or match.all or match.any or match.not_):
             return []
 
         evidence_text = "; ".join(evidences) if evidences else f"matched custom rule {spec.id}"
@@ -462,3 +529,123 @@ def load_custom_rules_from_dir(
             compiled.append(_compile_custom_rule(spec))
 
     return compiled
+
+
+class CustomRuleTestCaseResult(BaseModel):
+    """Single TP/TN fixture assertion result for `infera test-rules`."""
+
+    rule_id: str
+    fixture_path: str
+    expected_hit: bool
+    actual_hits: int
+    passed: bool
+
+
+class CustomRuleTestReport(BaseModel):
+    """Aggregated scorecard for custom YAML rule testing."""
+
+    rules_loaded: int
+    total_cases: int
+    passed_cases: int
+    failed_cases: int
+    all_passed: bool
+    cases: list[CustomRuleTestCaseResult] = Field(default_factory=list)
+
+
+def run_custom_rule_tests(
+    rules_dir: Path,
+    fixtures_dir: Path | None = None,
+) -> CustomRuleTestReport:
+    """Execute automated TP/TN unit tests for custom YAML rules."""
+    from infera.engine.runner import ScanRunner
+    from infera.rules.registry import RuleRegistry
+
+    compiled = load_custom_rules_from_dir(rules_dir)
+    fx_root = fixtures_dir if fixtures_dir is not None else (rules_dir / "fixtures")
+    if not fx_root.exists():
+        raise CustomRuleError(f"Custom rule fixtures directory does not exist: {fx_root}")
+
+    registry = RuleRegistry()
+    rule_ids: list[str] = []
+    for meta, evaluator in compiled:
+        rule_ids.append(meta.rule_id)
+        if meta.is_chain_rule:
+            registry.register_chain_rule(meta, evaluator)  # type: ignore[arg-type]
+        else:
+            registry.register_rule(meta, evaluator)  # type: ignore[arg-type]
+
+    runner = ScanRunner(registry=registry)
+    cases: list[CustomRuleTestCaseResult] = []
+    for rid in rule_ids:
+        sub = fx_root / rid
+        candidates: list[tuple[Path, bool]] = []
+        if sub.is_dir():
+            for p in sorted(sub.iterdir()):
+                if not p.is_file():
+                    continue
+                low = p.stem.lower()
+                if "vuln" in low or low.endswith("_tp") or low == "tp":
+                    candidates.append((p, True))
+                elif "secure" in low or "safe" in low or low.endswith("_tn") or low == "tn":
+                    candidates.append((p, False))
+        else:
+            for p in sorted(fx_root.glob(f"{rid}.*")):
+                if not p.is_file():
+                    continue
+                low = p.name.lower()
+                if ".tp." in low:
+                    candidates.append((p, True))
+                elif ".tn." in low:
+                    candidates.append((p, False))
+
+        for fpath, expect_hit in candidates:
+            res = runner.scan(fpath)
+            hits = sum(1 for f in res.active_findings if f.rule_id == rid)
+            ok = (hits > 0) if expect_hit else (hits == 0)
+            cases.append(
+                CustomRuleTestCaseResult(
+                    rule_id=rid,
+                    fixture_path=fpath.as_posix(),
+                    expected_hit=expect_hit,
+                    actual_hits=hits,
+                    passed=ok,
+                )
+            )
+
+    passed = sum(1 for c in cases if c.passed)
+    failed = len(cases) - passed
+    return CustomRuleTestReport(
+        rules_loaded=len(compiled),
+        total_cases=len(cases),
+        passed_cases=passed,
+        failed_cases=failed,
+        all_passed=(failed == 0 and len(cases) > 0),
+        cases=cases,
+    )
+
+
+def render_custom_rule_test_terminal(report: CustomRuleTestReport) -> str:
+    """Render `infera test-rules` pass/fail scorecard."""
+    import io
+
+    from rich import box
+    from rich.console import Console
+    from rich.table import Table
+
+    buf = io.StringIO()
+    console = Console(file=buf, width=110, legacy_windows=True)
+    table = Table(
+        title=f"Infera Custom Rule Tests ({report.passed_cases}/{report.total_cases} passed, {report.rules_loaded} rules)",
+        box=box.ASCII,
+    )
+    table.add_column("Rule ID", width=14)
+    table.add_column("Expect", width=10)
+    table.add_column("Hits", width=6)
+    table.add_column("Status", width=8)
+    table.add_column("Fixture", overflow="fold")
+    for c in report.cases:
+        status = "[bold green]PASS[/bold green]" if c.passed else "[bold red]FAIL[/bold red]"
+        expect_txt = "TP (>0)" if c.expected_hit else "TN (0)"
+        table.add_row(c.rule_id, expect_txt, str(c.actual_hits), status, Path(c.fixture_path).name)
+    console.print(table)
+    return buf.getvalue()

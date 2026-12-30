@@ -1,4 +1,4 @@
-"""Cross-resource multi-hop AI attack chain rules (INF-CHN-001 .. INF-CHN-004)."""
+"""Cross-resource multi-hop AI attack chain rules (INF-CHN-001 .. INF-CHN-030)."""
 
 from __future__ import annotations
 
@@ -42,6 +42,13 @@ from infera.rules.data_governance_ai import (
 from infera.rules.dockerfile_ai import _eval_dck_001, _eval_dck_002
 from infera.rules.finops_gpu import _eval_fin_001, _eval_fin_002
 from infera.rules.iac_state_cfn import _eval_stf_001, _eval_stf_002
+from infera.rules.kustomize_crossfile import (
+    _eval_kst_001,
+    _eval_kst_002,
+    _eval_kst_003,
+    _eval_xfl_001,
+    _eval_xfl_002,
+)
 from infera.rules.mlops import (
     has_unpinned_model_or_image,
     has_unsafe_deserialization,
@@ -1951,8 +1958,298 @@ def _eval_chn_025(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+INF_CHN_026 = RuleMetadata(
+    rule_id="INF-CHN-026",
+    title="Attack Chain: Cross-File Tainted API/MCP Handler -> Helper Sink -> Cloud Pivot",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["cross_file_taint"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0040"]),
+    description=(
+        "Untrusted input flows across modules into an imported SSRF/RCE/SQLi sink (`INF-XFL-001`) "
+        "inside a stack containing IMDSv1 compute, IAM roles, or RAG/storage resources."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Validate untrusted input prior to helper invocation and enforce IMDSv2 / least-privilege IAM.",
+        ],
+        patch_snippet='metadata_options { http_tokens = "required" }',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_027 = RuleMetadata(
+    rule_id="INF-CHN-027",
+    title="Attack Chain: Kustomize Overlay Regression -> Privileged AI Pod -> Cluster Risk",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.KUBERNETES,
+    target_types=["kustomize_overlay"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0044"]),
+    description=(
+        "A Kustomize production overlay weakens base workload security (`INF-KST-001`) on an "
+        "AI workload deployed alongside cluster RBAC or vector/model resources."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Enforce Pod Security Standards (`restricted`) across overlays and remove privileged/hostNetwork patches.",
+        ],
+        patch_snippet="securityContext:\n  privileged: false\n  runAsNonRoot: true",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_028 = RuleMetadata(
+    rule_id="INF-CHN-028",
+    title="Attack Chain: Kustomize Plaintext secretGenerator -> Exposed Workload -> AI Takeover",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.KUBERNETES,
+    target_types=["kustomize_overlay"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A Kustomize overlay embeds plaintext credentials via `secretGenerator` (`INF-KST-002`) "
+        "and deploys them into cluster workloads."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Migrate `secretGenerator` literals/env files to External Secrets Operator or KMS-backed injection.",
+        ],
+        patch_snippet="# Replace secretGenerator literals with ExternalSecret CR",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_029 = RuleMetadata(
+    rule_id="INF-CHN-029",
+    title="Attack Chain: Cross-File Shared Secret Config -> Exposed Agent/MCP Surface",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["cross_file_secret_config"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A shared Python/TypeScript config module exports hardcoded AI/vector credentials "
+        "(`INF-XFL-002`) consumed by an exposed API, frontend, or MCP/agent service."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Rotate leaked keys and inject credentials at runtime from a secret manager.",
+        ],
+        patch_snippet='API_KEY = os.environ["API_KEY"]',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_030 = RuleMetadata(
+    rule_id="INF-CHN-030",
+    title="Attack Chain: Unpinned Kustomize AI Image -> Unbounded/Exposed Endpoint",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.KUBERNETES,
+    target_types=["kustomize_overlay"],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0010"]),
+    description=(
+        "A Kustomize `images` transformer overrides a pinned AI/ML image with `:latest` "
+        "(`INF-KST-003`) on a workload exposed or lacking strict resource bounds."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Pin AI/ML image overrides by immutable `sha256` digest and enforce memory/GPU limits.",
+        ],
+        patch_snippet="images:\n  - name: vllm/vllm-openai\n    digest: sha256:<digest>",
+    ),
+    is_chain_rule=True,
+)
+
+
+def _eval_chn_026(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    taints = [n for n in graph.get_by_type("cross_file_taint") if _eval_xfl_001(n, graph)]
+    if not taints:
+        return []
+    pivots = graph.get_by_type("aws_instance", "aws_launch_template", "aws_iam_role", "aws_s3_bucket", "k8s_deployment")
+    for tn in taints:
+        scope = str(tn.metadata.get("scope", "."))
+        peer = next((p for p in pivots if str(p.metadata.get("scope", ".")) == scope), None)
+        if peer is None:
+            continue
+        trace = [str(x) for x in tn.attributes.get("taint_trace", [])]
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_026.rule_id,
+                title=INF_CHN_026.title,
+                severity=INF_CHN_026.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=tn.id,
+                resource_address=tn.address,
+                resource_type=tn.resource_type,
+                location=tn.location,
+                compliance=INF_CHN_026.compliance,
+                description=INF_CHN_026.description,
+                evidence=f"Cross-file taint {tn.address} pivots to {peer.address}",
+                remediation=INF_CHN_026.remediation,
+                chain_nodes=[tn.address, peer.address],
+                chain_edges=[f"{tn.address} --cross_file_pivot--> {peer.address}"],
+                taint_trace=trace,
+            )
+        )
+    return findings
+
+
+def _eval_chn_027(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for ov in graph.get_by_type("kustomize_overlay"):
+        hits = _eval_kst_001(ov, graph)
+        if not hits:
+            continue
+        ov_name = str(ov.metadata.get("kustomize_overlay", ""))
+        tgt = next(
+            (
+                n
+                for n in graph.get_by_type("k8s_deployment", "k8s_statefulset", "k8s_pod")
+                if str(n.metadata.get("kustomize_overlay", "")) == ov_name
+            ),
+            None,
+        )
+        chain_nodes = [ov.address, tgt.address] if tgt is not None else [ov.address]
+        edge_desc = f"{ov.address} --weakens_workload--> {tgt.address}" if tgt else f"{ov.address} --regression--> workload"
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_027.rule_id,
+                title=INF_CHN_027.title,
+                severity=INF_CHN_027.severity,
+                provider=CloudProvider.KUBERNETES,
+                resource_id=ov.id,
+                resource_address=ov.address,
+                resource_type=ov.resource_type,
+                location=ov.location,
+                compliance=INF_CHN_027.compliance,
+                description=INF_CHN_027.description,
+                evidence=hits[0].evidence,
+                remediation=INF_CHN_027.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=[edge_desc],
+            )
+        )
+    return findings
+
+
+def _eval_chn_028(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for ov in graph.get_by_type("kustomize_overlay"):
+        hits = _eval_kst_002(ov, graph)
+        if not hits:
+            continue
+        ov_name = str(ov.metadata.get("kustomize_overlay", ""))
+        tgt = next(
+            (
+                n
+                for n in graph.get_by_type("k8s_deployment", "k8s_statefulset", "k8s_pod")
+                if str(n.metadata.get("kustomize_overlay", "")) == ov_name
+            ),
+            None,
+        )
+        chain_nodes = [ov.address, tgt.address] if tgt is not None else [ov.address]
+        edge_desc = f"{ov.address} --injects_plaintext_secret--> {tgt.address}" if tgt else f"{ov.address} --plaintext_secret--> cluster"
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_028.rule_id,
+                title=INF_CHN_028.title,
+                severity=INF_CHN_028.severity,
+                provider=CloudProvider.KUBERNETES,
+                resource_id=ov.id,
+                resource_address=ov.address,
+                resource_type=ov.resource_type,
+                location=ov.location,
+                compliance=INF_CHN_028.compliance,
+                description=INF_CHN_028.description,
+                evidence=hits[0].evidence,
+                remediation=INF_CHN_028.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=[edge_desc],
+            )
+        )
+    return findings
+
+
+def _eval_chn_029(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for sec in graph.get_by_type("cross_file_secret_config"):
+        hits = _eval_xfl_002(sec, graph)
+        if not hits:
+            continue
+        scope = str(sec.metadata.get("scope", "."))
+        peer = next(
+            (
+                n
+                for n in graph.get_by_type("agentic_mcp_server", "ts_mcp_server", "agentic_gateway", "k8s_deployment", "docker_compose_service")
+                if str(n.metadata.get("scope", ".")) == scope
+            ),
+            None,
+        )
+        if not sec.attributes.get("is_exposed_consumer") and peer is None:
+            continue
+        chain_nodes = [sec.address, peer.address] if peer is not None else [sec.address]
+        edge_desc = f"{sec.address} --shared_secret_leak--> {peer.address}" if peer else f"{sec.address} --exposed_consumer--> egress"
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_029.rule_id,
+                title=INF_CHN_029.title,
+                severity=INF_CHN_029.severity,
+                provider=sec.provider,
+                resource_id=sec.id,
+                resource_address=sec.address,
+                resource_type=sec.resource_type,
+                location=sec.location,
+                compliance=INF_CHN_029.compliance,
+                description=INF_CHN_029.description,
+                evidence=hits[0].evidence,
+                remediation=INF_CHN_029.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=[edge_desc],
+                taint_trace=hits[0].taint_trace,
+            )
+        )
+    return findings
+
+
+def _eval_chn_030(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    for ov in graph.get_by_type("kustomize_overlay"):
+        hits = _eval_kst_003(ov, graph)
+        if not hits:
+            continue
+        ov_name = str(ov.metadata.get("kustomize_overlay", ""))
+        tgt = next(
+            (
+                n
+                for n in graph.get_by_type("k8s_deployment", "k8s_statefulset", "k8s_pod")
+                if str(n.metadata.get("kustomize_overlay", "")) == ov_name
+            ),
+            None,
+        )
+        chain_nodes = [ov.address, tgt.address] if tgt is not None else [ov.address]
+        edge_desc = f"{ov.address} --unpinned_ai_image--> {tgt.address}" if tgt else f"{ov.address} --unpinned_ai_image--> workload"
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_030.rule_id,
+                title=INF_CHN_030.title,
+                severity=INF_CHN_030.severity,
+                provider=CloudProvider.KUBERNETES,
+                resource_id=ov.id,
+                resource_address=ov.address,
+                resource_type=ov.resource_type,
+                location=ov.location,
+                compliance=INF_CHN_030.compliance,
+                description=INF_CHN_030.description,
+                evidence=hits[0].evidence,
+                remediation=INF_CHN_030.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=[edge_desc],
+            )
+        )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-025)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-030)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
@@ -1978,3 +2275,8 @@ def register_attack_chain_rules(registry: RuleRegistry) -> None:
     registry.register_chain_rule(INF_CHN_023, _eval_chn_023)
     registry.register_chain_rule(INF_CHN_024, _eval_chn_024)
     registry.register_chain_rule(INF_CHN_025, _eval_chn_025)
+    registry.register_chain_rule(INF_CHN_026, _eval_chn_026)
+    registry.register_chain_rule(INF_CHN_027, _eval_chn_027)
+    registry.register_chain_rule(INF_CHN_028, _eval_chn_028)
+    registry.register_chain_rule(INF_CHN_029, _eval_chn_029)
+    registry.register_chain_rule(INF_CHN_030, _eval_chn_030)

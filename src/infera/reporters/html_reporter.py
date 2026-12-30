@@ -265,6 +265,8 @@ def render_html_report(
                 "patch": f.remediation.patch_snippet,
                 "chainNodes": f.chain_nodes,
                 "taintTrace": f.taint_trace,
+                "confidence": f.confidence.value,
+                "codeSnippet": f.code_snippet.model_dump(mode="json") if f.code_snippet else None,
                 "vexState": vex_state,
                 "vexLabel": vex_label,
                 "vexDetail": vex_detail,
@@ -291,6 +293,8 @@ def render_html_report(
     safe_chains = _safe_json(chain_records)
     safe_findings = _safe_json(all_findings_data)
     safe_chokepoints = _safe_json(chokepoints_data)
+    safe_opt_plan = _safe_json([s.model_dump(mode="json") for s in br.optimal_plan])
+    safe_risk_curve = _safe_json([pt.model_dump(mode="json") for pt in br.risk_curve])
     safe_compliance = _safe_json(compliance_data)
     safe_narratives = _safe_json(narratives_data)
     safe_bom = _safe_json(bom)
@@ -418,6 +422,41 @@ def render_html_report(
     background-repeat: no-repeat;
   }}
   .mono {{ font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }}
+  /* v5.5 Command Palette, Risk Curve, Heatmap, Minimap & Syntax Highlighter */
+  .cmdk-backdrop {{ position: fixed; inset: 0; background: rgba(0,0,0,0.58); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 300; display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; }}
+  .cmdk-backdrop.open {{ display: flex; }}
+  .cmdk-modal {{ width: min(620px, 92vw); background: var(--surface-glass); backdrop-filter: blur(28px) saturate(180%); border: 1px solid var(--hairline-strong); border-radius: 16px; box-shadow: var(--shadow-float); overflow: hidden; }}
+  .cmdk-input {{ width: 100%; padding: 14px 18px; border: 0; border-bottom: 1px solid var(--hairline); background: transparent; color: var(--text); font-size: 14.5px; outline: none; font-family: inherit; }}
+  .cmdk-list {{ max-height: 360px; overflow-y: auto; padding: 6px; }}
+  .cmdk-item {{ width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 0; background: transparent; color: var(--text); border-radius: 9px; cursor: pointer; text-align: left; font-family: inherit; font-size: 13px; }}
+  .cmdk-item:hover, .cmdk-item.active {{ background: var(--accent-bg); color: var(--text); }}
+  .cmdk-cat {{ font-size: 10.5px; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.05em; }}
+  .heatmap-strip {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }}
+  .heatmap-cell {{ background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; padding: 10px 12px; text-align: left; cursor: pointer; color: var(--text); font-family: inherit; }}
+  .heatmap-cell:hover {{ border-color: var(--hairline-strong); background: var(--surface-hover); }}
+  .heatmap-bar {{ display: flex; height: 6px; border-radius: 99px; overflow: hidden; background: var(--track); margin-top: 8px; gap: 1px; }}
+  .graph-minimap {{ position: absolute; right: 14px; bottom: 14px; width: 168px; height: 106px; background: var(--surface-glass); backdrop-filter: blur(18px); border: 1px solid var(--hairline-strong); border-radius: 10px; box-shadow: var(--shadow-float); overflow: hidden; cursor: pointer; z-index: 12; }}
+  .sim-delta-banner {{ position: absolute; top: 64px; left: 50%; transform: translateX(-50%); background: var(--surface-glass); backdrop-filter: blur(18px); border: 1px solid var(--ok-ring); color: var(--text); padding: 6px 14px; border-radius: 999px; font-size: 12px; display: none; align-items: center; gap: 10px; z-index: 14; box-shadow: var(--shadow-float); white-space: nowrap; }}
+  .sim-delta-banner.open {{ display: flex; }}
+  .graph-search-input {{ height: 28px; width: 150px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--surface); color: var(--text); font-size: 12px; outline: none; }}
+  .graph-search-input:focus {{ border-color: var(--accent-ring); }}
+  .graph-edge.sim-broken {{ stroke: var(--ok) !important; stroke-dasharray: 5 4; opacity: 0.9 !important; }}
+  .syn-kw {{ color: #BF5AF2; font-weight: 560; }}
+  .syn-str {{ color: #30D158; }}
+  .syn-num {{ color: #FF9F0A; }}
+  .syn-com {{ color: rgba(245,245,247,0.42); font-style: italic; }}
+  html[data-theme="light"] .syn-kw {{ color: #7C3AED; }}
+  html[data-theme="light"] .syn-str {{ color: #15803D; }}
+  html[data-theme="light"] .syn-num {{ color: #C2410C; }}
+  .src-frame {{ background: var(--surface-code); border: 1px solid var(--hairline); border-radius: 10px; overflow: hidden; margin-top: 10px; font-size: 11.5px; line-height: 1.55; }}
+  .src-line {{ display: flex; padding: 1px 10px; white-space: pre; overflow-x: auto; }}
+  .src-line.hl {{ background: rgba(255,69,58,0.16); border-left: 2px solid var(--crit); }}
+  .src-ln {{ width: 36px; flex: 0 0 36px; color: var(--text-tertiary); user-select: none; }}
+  .diff-sbs {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }}
+  .diff-col {{ background: var(--surface-code); border: 1px solid var(--hairline); border-radius: 8px; padding: 8px 10px; overflow-x: auto; font-size: 11.5px; }}
+  .diff-rem {{ color: var(--crit); background: var(--crit-bg); padding: 1px 4px; border-radius: 3px; }}
+  .diff-add {{ color: var(--ok); background: var(--ok-bg); padding: 1px 4px; border-radius: 3px; }}
+  @media (max-width: 960px) {{ .heatmap-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} .diff-sbs {{ grid-template-columns: 1fr; }} }}
   .tabular {{ font-variant-numeric: tabular-nums; }}
 
   /* Top Bar */
@@ -868,6 +907,10 @@ def render_html_report(
 
   <div class="topbar-right">
     <span class="meta-strip mono tabular">{result.rule_count} rules &middot; {elapsed_str}</span>
+    <button class="icon-btn" id="cmdk-trigger" title="Open Command Palette (Cmd+K / Ctrl+K)" aria-label="Open Command Palette">
+      <span>Search</span>
+      <span class="kbd-hint mono" style="position:static;transform:none;margin-left:4px">&#8984;K</span>
+    </button>
     <button class="icon-btn" id="copy-pr-btn" title="Copy Markdown PR comment" aria-label="Copy PR Comment">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="9" y="9" width="12" height="12" rx="2" />
@@ -957,6 +1000,16 @@ def render_html_report(
         </div>
       </div>
 
+      <div class="card span-12" id="opt-curve-card">
+        <div class="card-title-row" style="flex-wrap:wrap">
+          <div><span class="card-label">Exact Minimum Hitting-Set</span><h2 class="card-heading" style="margin-top:2px">Optimal Remediation Curve</h2></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="action-pill" id="btn-sim-opt3">Simulate Optimal Top-3</button>
+          </div>
+        </div>
+        <svg id="opt-curve-svg" viewBox="0 0 880 185" width="100%" style="display:block;max-height:190px" aria-label="Optimal risk reduction curve"></svg>
+      </div>
+
       <div class="card span-12">
         <div class="card-title-row">
           <div><span class="card-label">Top Chokepoints</span><h2 class="card-heading" style="margin-top:2px">Remediation ROI</h2></div>
@@ -972,6 +1025,7 @@ def render_html_report(
         </div>
       </div>
 
+      <div class="span-12"><div class="heatmap-strip" id="comp-heatmap-strip"></div></div>
       <div class="span-12"><div class="comp-snap-grid" id="comp-snap-grid"></div></div>
     </div>
   </section>
@@ -980,11 +1034,14 @@ def render_html_report(
   <section id="tab-graph" class="tab-panel">
     <div class="graph-shell" id="graph-shell">
       <div class="graph-toolbar">
-        <div class="sev-pills" id="g-mode-pills" role="group" aria-label="Graph view mode">
-          <button class="filter-pill" data-gmode="focused">Top Chains</button>
-          <button class="filter-pill" data-gmode="all">All Paths</button>
+        <div class="sev-pills" id="g-mode-pills" role="group" aria-label="Graph layout mode">
+          <button class="filter-pill" data-gmode="focused">Focused Chain</button>
+          <button class="filter-pill" data-gmode="all">Swimlane</button>
+          <button class="filter-pill" data-gmode="tree">Hierarchical Tree</button>
           <button class="filter-pill" data-gmode="chokepoints">Chokepoints</button>
         </div>
+        <div class="graph-sep"></div>
+        <input type="text" class="graph-search-input mono" id="graph-search" placeholder="Find node..." aria-label="Search graph node" />
         <div class="graph-sep"></div>
         <select class="graph-select" id="g-chain-select" aria-label="Filter by attack chain">
           <option value="">All Attack Paths</option>
@@ -994,6 +1051,10 @@ def render_html_report(
         <button class="graph-tool-btn active-amber" id="g-chokepoints" title="Highlight chokepoint rings">Chokepoint Rings</button>
         <div class="graph-sep"></div>
         <button class="graph-tool-btn" id="g-copy-mermaid" title="Copy Mermaid flowchart diagram">Copy Mermaid</button>
+      </div>
+      <div class="sim-delta-banner mono" id="sim-delta-banner">
+        <span id="sim-delta-text"></span>
+        <button type="button" class="link-btn" onclick="resetSimulation()">Reset</button>
       </div>
       <div class="graph-viewport" id="graph-viewport">
         <svg id="attack-graph" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
@@ -1019,6 +1080,9 @@ def render_html_report(
         <span class="legend-item"><span class="sev-dot" style="background:var(--high)"></span>Pivot</span>
         <span class="legend-item"><span class="sev-dot" style="background:var(--jewel)"></span>Crown Jewel</span>
         <span class="legend-item"><span class="legend-dash"></span>Chokepoint</span>
+      </div>
+      <div class="graph-minimap" id="graph-minimap" title="Click minimap to pan">
+        <svg id="graph-minimap-svg" width="168" height="106" viewBox="0 0 168 106"></svg>
       </div>
       <aside class="inspector-drawer" id="node-inspector" aria-label="Node inspector">
         <div class="drawer-head">
@@ -1110,6 +1174,13 @@ def render_html_report(
   </section>
 </main>
 
+<div class="cmdk-backdrop" id="cmdk-modal" role="dialog" aria-modal="true" aria-label="Command palette">
+  <div class="cmdk-modal">
+    <input type="text" class="cmdk-input" id="cmdk-input" placeholder="Search nodes, rules, attack chains, controls, or actions..." autocomplete="off" />
+    <div class="cmdk-list" id="cmdk-list"></div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="fix-modal">
   <div class="modal-card">
     <div class="card-title-row">
@@ -1130,6 +1201,8 @@ const GRAPH_EDGES = {safe_edges};
 const CHAINS = {safe_chains};
 const FINDINGS = {safe_findings};
 const CHOKEPOINTS = {safe_chokepoints};
+const OPTIMAL_PLAN = {safe_opt_plan};
+const RISK_CURVE = {safe_risk_curve};
 const COMPLIANCE = {safe_compliance};
 const NARRATIVES = {safe_narratives};
 const AI_BOM = {safe_bom};
@@ -1460,6 +1533,7 @@ function updateGraphTransform() {{
   const g = document.getElementById("graph-pan-zoom");
   if (g) g.setAttribute("transform", `translate(${{gTx.toFixed(2)}}, ${{gTy.toFixed(2)}}) scale(${{gScale.toFixed(4)}})`);
   updateZoomReadout();
+  renderMinimap();
 }}
 function cancelCameraAnim() {{
   if (camAnimId !== null) {{ cancelAnimationFrame(camAnimId); camAnimId = null; }}
@@ -1548,6 +1622,17 @@ function renderGraph() {{
   currentRenderNodes = sub.nodes;
   currentRenderEdges = sub.edges;
   currentLayoutH = sub.height;
+  if (graphViewMode === "tree") {{
+    const byLane = {{ 0: [], 1: [], 2: [] }};
+    currentRenderNodes.forEach(n => byLane[n.lane].push(n));
+    [0, 1, 2].forEach(l => {{
+      const row = byLane[l];
+      const totalW = Math.max(1, row.length) * 276;
+      const startX = Math.max(40, (1240 - totalW) / 2);
+      row.forEach((n, idx) => {{ n.x = startX + idx * 276; n.y = 92 + l * 168; }});
+    }});
+    currentLayoutH = 620;
+  }}
 
   const ns = "http://www.w3.org/2000/svg";
   container.innerHTML = "";
@@ -1826,8 +1911,13 @@ function renderFindings() {{
     ].join("");
     const shortTag = f.owasp[0] || f.atlas[0] || "";
     const vexCls = f.vexState === "exploitable" ? "pill-crit" : (f.vexState === "not_affected" ? "pill-ok" : "pill-neutral");
+    const confCls = f.confidence === "high" ? "pill-high" : (f.confidence === "low" ? "pill-neutral" : "pill-med");
+    const lang = (f.location || "").endsWith(".py") ? "py" : ((f.location || "").match(/\\.(ts|tsx|js|mjs)/) ? "js" : ((f.location || "").endsWith(".tf") ? "tf" : ((f.location || "").endsWith(".json") ? "json" : "yaml")));
+    const srcFrame = f.codeSnippet && f.codeSnippet.lines && f.codeSnippet.lines.length
+      ? `<div class="src-frame mono">${{f.codeSnippet.lines.map(([ln, txt]) => `<div class="src-line ${{ln === f.codeSnippet.highlight_line ? 'hl' : ''}}"><span class="src-ln">${{ln}}</span><span>${{highlightCode(txt, lang)}}</span></div>`).join("")}}</div>` : "";
     const taintBlock = (f.taintTrace && f.taintTrace.length)
-      ? `<div style="margin-top:10px"><div class="card-label" style="margin-bottom:4px">Taint Flow Trace</div>${{f.taintTrace.map(st => `<div class="phase-item mono">${{esc(st)}}</div>`).join("")}}</div>` : "";
+      ? `<div style="margin-top:10px"><div class="card-label" style="margin-bottom:4px">Taint Flow Trace</div>${{f.taintTrace.map((st, ti) => `<div class="phase-item mono">${{ti + 1}}. ${{esc(st)}}</div>`).join("")}}</div>` : "";
+    const sbsDiff = f.patch ? `<div class="diff-sbs mono"><div class="diff-col"><div class="card-label" style="margin-bottom:4px">Before (Issue)</div><div class="diff-rem">- ${{esc(f.evidence.slice(0, 120))}}</div></div><div class="diff-col"><div class="card-label" style="margin-bottom:4px">After (Patch)</div><div class="diff-add">${{esc(f.patch.slice(0, 220))}}</div></div></div>` : "";
     const wbBtns = (WORKBENCH_MODE && f.autoFixable)
       ? `<div style="margin-top:8px;display:flex;gap:8px"><button type="button" class="link-btn" onclick="previewFix('${{esc(f.ruleId)}}')">Preview Diff</button></div>` : "";
     return `
@@ -1840,6 +1930,7 @@ function renderFindings() {{
             <div class="finding-sub"><span class="mono">${{esc(f.resource)}}</span><span>&middot;</span><span class="mono">${{esc(f.location)}}</span></div>
           </div>
           <div class="finding-badges">
+            <span class="pill ${{confCls}} mono">${{esc((f.confidence || "high").toUpperCase())}}</span>
             <span class="pill ${{vexCls}}">${{esc(f.vexLabel)}}</span>
             ${{f.autoFixable ? '<span class="pill pill-ok">Auto-Fixable</span>' : ''}}
             <span class="pill pill-neutral">${{esc(f.provider.toUpperCase())}}</span>
@@ -1850,11 +1941,11 @@ function renderFindings() {{
         </button>
         <div class="finding-body">
           <div class="finding-grid">
-            <div><div class="card-label" style="margin-bottom:6px">Analysis</div><p class="finding-desc">${{esc(f.description)}}</p><div class="finding-evidence mono">${{esc(f.evidence)}}</div>${{taintBlock}}<div class="finding-tags">${{fwTags}}</div></div>
+            <div><div class="card-label" style="margin-bottom:6px">Analysis</div><p class="finding-desc">${{esc(f.description)}}</p><div class="finding-evidence mono">${{esc(f.evidence)}}</div>${{srcFrame}}${{taintBlock}}<div class="finding-tags">${{fwTags}}</div></div>
             <div>
               <div class="card-label">Remediation</div>
               <ul class="steps-list">${{f.steps.map(s => `<li>${{esc(s)}}</li>`).join("")}}</ul>
-              ${{f.patch ? `<div class="code-box"><div class="code-head"><span class="mono">patch</span><button type="button" class="copy-btn" onclick="copyPatch('patch-${{i}}', this)">Copy</button></div><pre id="patch-${{i}}">${{esc(f.patch)}}</pre></div>` : ""}}
+              ${{f.patch ? `<div class="code-box"><div class="code-head"><span class="mono">patch (${{lang}})</span><button type="button" class="copy-btn" onclick="copyPatch('patch-${{i}}', this)">Copy</button></div><pre id="patch-${{i}}">${{highlightCode(f.patch, lang)}}</pre></div>${{sbsDiff}}` : ""}}
               ${{wbBtns}}
             </div>
           </div>
@@ -1964,9 +2055,185 @@ function initBomControls() {{
   }});
 }}
 
+function highlightCode(src, lang) {{
+  let s = esc(src || "");
+  if (lang === "py" || lang === "tf" || lang === "yaml") {{
+    s = s.replace(/(#[^\\n]*)/g, '<span class="syn-com">$1</span>');
+  }} else if (lang === "js") {{
+    s = s.replace(/(\\/\\/[^\\n]*)/g, '<span class="syn-com">$1</span>');
+  }}
+  s = s.replace(/(&quot;[^&]*&quot;|&#39;[^&]*&#39;)/g, '<span class="syn-str">$1</span>');
+  s = s.replace(/\\b(def|return|import|from|if|else|for|in|const|let|var|export|async|await|resource|module|variable|true|false|null|None|True|False)\\b/g, '<span class="syn-kw">$1</span>');
+  s = s.replace(/\\b(\\d+)\\b/g, '<span class="syn-num">$1</span>');
+  return s;
+}}
+
+function renderRiskCurve() {{
+  const svg = document.getElementById("opt-curve-svg");
+  if (!svg || !RISK_CURVE || !RISK_CURVE.length) return;
+  const W = 880, H = 185, pl = 52, pr = 28, pt = 22, pb = 38;
+  const cw = W - pl - pr, ch = H - pt - pb;
+  const maxCh = Math.max(1, RISK_CURVE[0].chains_remaining || 1);
+  const n = Math.max(1, RISK_CURVE.length - 1);
+  const pts = RISK_CURVE.map((p, i) => {{
+    const x = pl + (i / n) * cw;
+    const y = pt + (1 - p.chains_remaining / maxCh) * ch;
+    return {{ x, y, p }};
+  }});
+  const lineD = pts.map((q, i) => `${{i === 0 ? "M" : "L"}} ${{q.x.toFixed(1)}} ${{q.y.toFixed(1)}}`).join(" ");
+  const areaD = `${{lineD}} L ${{pts[pts.length - 1].x.toFixed(1)}} ${{(pt + ch).toFixed(1)}} L ${{pts[0].x.toFixed(1)}} ${{(pt + ch).toFixed(1)}} Z`;
+  const grid = [0, 0.5, 1].map(f => {{
+    const yy = pt + f * ch;
+    const val = Math.round((1 - f) * maxCh);
+    return `<line x1="${{pl}}" y1="${{yy.toFixed(1)}}" x2="${{W - pr}}" y2="${{yy.toFixed(1)}}" stroke="var(--hairline)" stroke-dasharray="3 4"/><text x="${{pl - 8}}" y="${{(yy + 4).toFixed(1)}}" text-anchor="end" fill="var(--text-tertiary)" font-size="10.5" class="mono">${{val}}</text>`;
+  }}).join("");
+  const dots = pts.map((q, i) => {{
+    const col = i === 0 ? "var(--crit)" : "var(--ok)";
+    const lbl = i === 0 ? "Current" : `Fix #${{q.p.step}}`;
+    return `<circle cx="${{q.x.toFixed(1)}}" cy="${{q.y.toFixed(1)}}" r="5" fill="${{col}}" stroke="var(--surface)" stroke-width="2"/><text x="${{q.x.toFixed(1)}}" y="${{(q.y - 10).toFixed(1)}}" text-anchor="middle" fill="var(--text)" font-size="10.5" class="mono">${{q.p.chains_remaining}} ch</text><text x="${{q.x.toFixed(1)}}" y="${{H - 12}}" text-anchor="middle" fill="var(--text-secondary)" font-size="10.5" class="mono">${{esc(lbl)}}</text>`;
+  }}).join("");
+  svg.innerHTML = `<defs><linearGradient id="rc-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--ok)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--ok)" stop-opacity="0"/></linearGradient></defs>${{grid}}<path d="${{areaD}}" fill="url(#rc-fill)"/><path d="${{lineD}}" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linejoin="round"/>${{dots}}`;
+}}
+
+function renderComplianceHeatmap() {{
+  const el = document.getElementById("comp-heatmap-strip");
+  if (!el) return;
+  el.innerHTML = COMPLIANCE.map(fw => {{
+    const passPct = fw.total_controls ? Math.round((fw.passed_controls / fw.total_controls) * 100) : 100;
+    const failPct = 100 - passPct;
+    return `<button type="button" class="heatmap-cell" onclick="activeCompFw='${{esc(fw.framework_key)}}'; switchTab('compliance'); renderCompliance();"><div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:600"><span>${{esc(fw.short_name)}}</span><span class="mono" style="color:${{failPct > 0 ? 'var(--crit)' : 'var(--ok)'}}">${{passPct}}%</span></div><div class="heatmap-bar"><div style="width:${{passPct}}%;background:var(--ok)"></div><div style="width:${{failPct}}%;background:var(--crit)"></div></div></button>`;
+  }}).join("");
+}}
+
+function renderMinimap() {{
+  const svg = document.getElementById("graph-minimap-svg");
+  if (!svg || !currentRenderNodes.length) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  currentRenderNodes.forEach(n => {{ minX = Math.min(minX, n.x); minY = Math.min(minY, n.y); maxX = Math.max(maxX, n.x + n.w); maxY = Math.max(maxY, n.y + n.h); }});
+  const bw = Math.max(100, maxX - minX + 40), bh = Math.max(100, maxY - minY + 40);
+  const sc = Math.min(156 / bw, 94 / bh);
+  const ox = (168 - bw * sc) / 2 - (minX - 20) * sc;
+  const oy = (106 - bh * sc) / 2 - (minY - 20) * sc;
+  const dots = currentRenderNodes.map(n => {{
+    const col = simulatedNodes.has(n.address) ? "var(--ok)" : (n.role === "entry_point" ? "var(--crit)" : (n.role === "crown_jewel" ? "var(--jewel)" : "var(--high)"));
+    return `<rect x="${{(n.x * sc + ox).toFixed(1)}}" y="${{(n.y * sc + oy).toFixed(1)}}" width="${{Math.max(4, n.w * sc).toFixed(1)}}" height="${{Math.max(2.5, n.h * sc).toFixed(1)}}" rx="1" fill="${{col}}" opacity="0.8"/>`;
+  }}).join("");
+  const vp = document.getElementById("graph-viewport");
+  const vw = vp ? vp.clientWidth : 900, vh = vp ? vp.clientHeight : 540;
+  const vx = (-gTx / gScale) * sc + ox, vy = (-gTy / gScale) * sc + oy;
+  const vrw = (vw / gScale) * sc, vrh = (vh / gScale) * sc;
+  svg.innerHTML = `${{dots}}<rect x="${{vx.toFixed(1)}}" y="${{vy.toFixed(1)}}" width="${{Math.max(8, vrw).toFixed(1)}}" height="${{Math.max(6, vrh).toFixed(1)}}" fill="rgba(10,132,255,0.12)" stroke="var(--accent)" stroke-width="1"/>`;
+}}
+
+function simulateOptimalTop(k) {{
+  simulatedNodes.clear();
+  OPTIMAL_PLAN.slice(0, k).forEach(s => simulatedNodes.add(s.node_address));
+  renderChokepoints();
+  renderGraph();
+  if (typeof recomputeSimulatedScore === "function") recomputeSimulatedScore();
+  const pt = RISK_CURVE[Math.min(k, RISK_CURVE.length - 1)] || RISK_CURVE[0];
+  const banner = document.getElementById("sim-delta-banner");
+  const txt = document.getElementById("sim-delta-text");
+  if (banner && txt && pt) {{
+    txt.textContent = `Optimal Top-${{k}} Active: Blast Radius ${{BASE_SCORE}} -> ${{pt.score}} | ${{pt.chains_broken}} chains broken | ${{pt.crown_jewels_protected}} jewels protected`;
+    banner.classList.add("open");
+  }}
+  const topBanner = document.getElementById("sim-banner");
+  const topText = document.getElementById("sim-banner-text");
+  if (topBanner && topText && pt) {{
+    topText.textContent = `Optimal Top-${{k}} Simulation: Blast Radius ${{BASE_SCORE}} -> ${{pt.score}} (${{pt.grade}}) | ${{pt.chains_broken}} chains broken | ${{pt.crown_jewels_protected}} jewels protected`;
+    topBanner.classList.add("open");
+  }}
+}}
+
+function buildCmdkItems() {{
+  const items = [
+    {{ cat: "Action", label: "Apply Optimal Top-3 Simulation", sub: "Exact hitting-set", run: () => simulateOptimalTop(3) }},
+    {{ cat: "Action", label: "Reset Simulation", sub: "Clear simulated fixes", run: () => {{ resetSimulation(); document.getElementById("sim-delta-banner")?.classList.remove("open"); }} }},
+    {{ cat: "Action", label: "Switch Light / Dark Theme", sub: "Toggle appearance", run: () => document.getElementById("theme-toggle")?.click() }},
+    {{ cat: "Action", label: "Copy Mermaid Diagram", sub: "flowchart LR", run: () => document.getElementById("g-copy-mermaid")?.click() }},
+    {{ cat: "Action", label: "Copy PR Comment", sub: "Markdown summary", run: () => document.getElementById("copy-pr-btn")?.click() }},
+    {{ cat: "Action", label: "Export CycloneDX AI-BOM", sub: "ai-bom.cdx.json", run: () => document.getElementById("bom-export-btn")?.click() }},
+    {{ cat: "Action", label: "Print / Export PDF", sub: "Clean white sheet", run: () => window.print() }},
+  ];
+  CHAINS.slice(0, 30).forEach(ch => items.push({{ cat: "Chain", label: `${{ch.ruleId}} — ${{ch.title}}`, sub: ch.severity, run: () => {{ switchTab("graph"); activeChainId = ch.id; document.getElementById("g-chain-select").value = ch.id; renderGraph(); openChainNarrative(ch); requestAnimationFrame(() => focusChainById(ch.id, true)); }} }}));
+  GRAPH_NODES.slice(0, 80).forEach(n => items.push({{ cat: "Node", label: n.address, sub: n.type, run: () => {{ switchTab("graph"); graphViewMode = "all"; renderGraph(); requestAnimationFrame(() => focusNodeById(n.id, true)); }} }}));
+  FINDINGS.slice(0, 80).forEach(f => items.push({{ cat: "Finding", label: `${{f.ruleId}} — ${{f.title}}`, sub: f.location, run: () => jumpToFindings({{ query: f.ruleId, sev: "", status: "active" }}) }}));
+  return items;
+}}
+
+function initCmdkAndV55() {{
+  const modal = document.getElementById("cmdk-modal");
+  const input = document.getElementById("cmdk-input");
+  const list = document.getElementById("cmdk-list");
+  const trig = document.getElementById("cmdk-trigger");
+  let allItems = [];
+  let shownItems = [];
+  let selIdx = 0;
+  function renderList(q) {{
+    const ql = (q || "").trim().toLowerCase();
+    shownItems = (ql ? allItems.filter(it => (it.label + " " + it.sub + " " + it.cat).toLowerCase().includes(ql)) : allItems).slice(0, 24);
+    selIdx = 0;
+    list.innerHTML = shownItems.map((it, i) => `<button type="button" class="cmdk-item ${{i === 0 ? 'active' : ''}}" data-ci="${{i}}"><span><span class="cmdk-cat">${{esc(it.cat)}}</span> &nbsp; ${{esc(it.label)}}</span><span class="mono" style="color:var(--text-tertiary);font-size:11px">${{esc(it.sub)}}</span></button>`).join("") || '<div class="empty-state">No matches</div>';
+    list.querySelectorAll(".cmdk-item").forEach(btn => btn.addEventListener("click", () => {{
+      const it = shownItems[Number(btn.dataset.ci)];
+      close(); if (it) it.run();
+    }}));
+  }}
+  function open() {{ allItems = buildCmdkItems(); modal.classList.add("open"); input.value = ""; renderList(""); setTimeout(() => input.focus(), 10); }}
+  function close() {{ modal.classList.remove("open"); }}
+  if (trig) trig.addEventListener("click", open);
+  if (modal) modal.addEventListener("click", ev => {{ if (ev.target === modal) close(); }});
+  if (input) {{
+    input.addEventListener("input", () => renderList(input.value));
+    input.addEventListener("keydown", ev => {{
+      if (ev.key === "ArrowDown") {{ ev.preventDefault(); selIdx = Math.min(shownItems.length - 1, selIdx + 1); list.querySelectorAll(".cmdk-item").forEach((b, i) => b.classList.toggle("active", i === selIdx)); }}
+      else if (ev.key === "ArrowUp") {{ ev.preventDefault(); selIdx = Math.max(0, selIdx - 1); list.querySelectorAll(".cmdk-item").forEach((b, i) => b.classList.toggle("active", i === selIdx)); }}
+      else if (ev.key === "Enter" && shownItems[selIdx]) {{ ev.preventDefault(); const it = shownItems[selIdx]; close(); it.run(); }}
+      else if (ev.key === "Escape") close();
+    }});
+  }}
+  document.addEventListener("keydown", ev => {{
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {{ ev.preventDefault(); modal.classList.contains("open") ? close() : open(); }}
+  }});
+
+  const optBtn = document.getElementById("btn-sim-opt3");
+  if (optBtn) optBtn.addEventListener("click", () => simulateOptimalTop(3));
+
+  const gs = document.getElementById("graph-search");
+  if (gs) gs.addEventListener("keydown", ev => {{
+    if (ev.key !== "Enter") return;
+    const ql = gs.value.trim().toLowerCase();
+    const hit = currentRenderNodes.find(n => (n.address + " " + n.label + " " + n.type).toLowerCase().includes(ql)) || GRAPH_NODES.find(n => (n.address + " " + n.label + " " + n.type).toLowerCase().includes(ql));
+    if (hit) {{
+      if (!currentRenderNodes.find(n => n.id === hit.id)) {{ graphViewMode = "all"; renderGraph(); }}
+      selectedNodeId = hit.id;
+      requestAnimationFrame(() => focusNodeById(hit.id, true));
+    }}
+  }});
+
+  const mm = document.getElementById("graph-minimap");
+  if (mm) mm.addEventListener("click", ev => {{
+    if (!currentRenderNodes.length) return;
+    const r = mm.getBoundingClientRect();
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    currentRenderNodes.forEach(n => {{ minX = Math.min(minX, n.x); minY = Math.min(minY, n.y); maxX = Math.max(maxX, n.x + n.w); maxY = Math.max(maxY, n.y + n.h); }});
+    const bw = Math.max(100, maxX - minX + 40), bh = Math.max(100, maxY - minY + 40);
+    const sc = Math.min(156 / bw, 94 / bh);
+    const ox = (168 - bw * sc) / 2 - (minX - 20) * sc;
+    const oy = (106 - bh * sc) / 2 - (minY - 20) * sc;
+    const wx = (ev.clientX - r.left - ox) / sc;
+    const wy = (ev.clientY - r.top - oy) / sc;
+    const vp = document.getElementById("graph-viewport");
+    animateCameraTo(gScale, (vp ? vp.clientWidth : 900) / 2 - wx * gScale, (vp ? vp.clientHeight : 540) / 2 - wy * gScale, 260);
+  }});
+}}
+
 initTheme();
 initTabs();
 renderChokepoints();
+renderRiskCurve();
+renderComplianceHeatmap();
 renderComplianceSnapshot();
 initGraphControls();
 renderGraph();
@@ -1975,6 +2242,7 @@ renderFindings();
 renderCompliance();
 initBomControls();
 renderBom();
+initCmdkAndV55();
 </script>
 </body>
 </html>

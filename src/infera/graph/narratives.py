@@ -109,6 +109,22 @@ _BLUE_TEAM_CHECKS: dict[str, list[str]] = {
     "INF-CHN-025": [
         "Verify PII redaction runs prior to vector ingestion/fine-tuning and output guardrails are attached.",
     ],
+    "INF-CHN-026": [
+        "Trace API/MCP handler arguments into imported helper functions and enforce allowlists at the sink.",
+        "Verify cloud instances require IMDSv2 (`http_tokens = required`).",
+    ],
+    "INF-CHN-027": [
+        "Diff rendered `kustomize build` output against base manifests for privileged/root/hostNetwork regressions.",
+    ],
+    "INF-CHN-028": [
+        "Audit `kustomization.yaml` `secretGenerator` entries and rotate any committed plaintext credentials.",
+    ],
+    "INF-CHN-029": [
+        "Rotate shared hardcoded AI/vector keys and move configuration modules to runtime secret injection.",
+    ],
+    "INF-CHN-030": [
+        "Confirm Kustomize `images` transformers pin AI/ML workloads to immutable release tags or `sha256` digests.",
+    ],
 }
 
 _PHASE_TEMPLATES = (

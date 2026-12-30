@@ -4,9 +4,9 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `5.0.x` | Yes |
-| `4.0.x` | Security fixes only |
-| `< 4.0.0` | No |
+| `5.5.x` | Yes |
+| `5.0.x` | Security fixes only |
+| `< 5.0.0` | No |
 
 ## Reporting a Vulnerability
 

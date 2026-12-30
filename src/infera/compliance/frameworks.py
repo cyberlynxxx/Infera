@@ -134,6 +134,16 @@ _EXTRA_FRAMEWORK_MAP: dict[str, dict[str, list[str]]] = {
     "INF-CHN-023": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
     "INF-CHN-024": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
     "INF-CHN-025": {"nist": ["GOVERN 1.2", "MEASURE 2.6"], "eu_ai_act": ["Art. 10", "Art. 15"], "iso42001": ["A.7.3"]},
+    "INF-KST-001": {"nist": ["MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-KST-002": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-KST-003": {"nist": ["MAP 3.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-XFL-001": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-XFL-002": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-CHN-026": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-CHN-027": {"nist": ["MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-CHN-028": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10", "Art. 15"], "iso42001": ["A.7.3"]},
+    "INF-CHN-029": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-CHN-030": {"nist": ["MAP 3.4", "MEASURE 2.6"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
 }
 
 FRAMEWORK_LABELS: dict[str, str] = {

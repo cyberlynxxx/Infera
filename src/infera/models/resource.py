@@ -46,6 +46,8 @@ class ResourceSource(StrEnum):
     GITLAB_CI = "gitlab_ci"
     BITBUCKET_CI = "bitbucket_ci"
     DATA_PIPELINE = "data_pipeline"
+    KUSTOMIZE = "kustomize"
+    CROSS_FILE = "cross_file"
 
 
 class FileLocation(BaseModel):

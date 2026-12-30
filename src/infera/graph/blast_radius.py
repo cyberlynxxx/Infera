@@ -6,8 +6,16 @@ import itertools
 from collections import deque
 
 from infera.graph.analyzer import is_ai_named, is_vector_db
+from infera.graph.optimizer import compute_optimal_remediation_plan
 from infera.models.finding import Finding, Severity
-from infera.models.graph import BlastRadiusReport, ChokepointInsight, InfrastructureGraph, NodeRole
+from infera.models.graph import (
+    BlastRadiusReport,
+    ChokepointInsight,
+    InfrastructureGraph,
+    NodeRole,
+    OptimalFixStep,
+    RiskCurvePoint,
+)
 from infera.models.resource import ResourceNode
 
 _SEVERITY_WEIGHT: dict[Severity, int] = {
@@ -43,6 +51,7 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "model_weight_artifact",
         "secret_leak",
         "data_pipeline",
+        "cross_file_secret_config",
     }:
         return NodeRole.CROWN_JEWEL
     if rtype == "pulumi_resource" and str(node.attributes.get("canonical_type", "")) in {"aws_s3_bucket", "aws_iam_role_policy", "aws_iam_policy"}:
@@ -103,6 +112,8 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "k8s_networkpolicy",
         "agent_config",
         "pulumi_resource",
+        "kustomize_overlay",
+        "cross_file_taint",
     }:
         return NodeRole.PIVOT
 
@@ -152,6 +163,8 @@ def _compute_downstream_crown_jewels(
 def analyze_blast_radius(
     graph: InfrastructureGraph,
     findings: list[Finding],
+    *,
+    _compute_optimization: bool = True,
 ) -> BlastRadiusReport:
     """Compute Blast Radius Score (0-100) and top Chokepoint remediation ROI insights."""
     active = [f for f in findings if not f.suppressed and not f.baselined]
@@ -267,6 +280,22 @@ def analyze_blast_radius(
             )
             uncovered = [idx for idx in uncovered if best_addr not in chain_sets[idx]]
 
+    optimal_plan: list[OptimalFixStep] = []
+    risk_curve: list[RiskCurvePoint] = []
+    bc: dict[str, float] = {}
+    dominators: dict[str, list[str]] = {}
+    if _compute_optimization:
+        optimal_plan, risk_curve, bc, dominators = compute_optimal_remediation_plan(
+            graph,
+            findings,
+            roles,
+            downstream_impact,
+            base_score=score,
+            base_grade=_score_to_grade(score),
+            scorer=lambda g, fl: analyze_blast_radius(g, fl, _compute_optimization=False),
+            max_k=5,
+        )
+
     return BlastRadiusReport(
         score=score,
         grade=_score_to_grade(score),
@@ -277,4 +306,8 @@ def analyze_blast_radius(
         node_roles=roles,
         downstream_impact=downstream_impact,
         chokepoints=chokepoints,
+        optimal_plan=optimal_plan,
+        risk_curve=risk_curve,
+        betweenness_centrality=bc,
+        dominators=dominators,
     )

@@ -25,6 +25,7 @@ def render_terminal_report(
     console: Console | None = None,
     *,
     max_patches: int = 5,
+    max_code_frames: int = 3,
     show_chokepoints: bool = True,
     show_narratives: bool = False,
     max_rows: int | None = None,
@@ -99,6 +100,27 @@ def render_terminal_report(
                 f"{cp.reduction_pct:.0f}%",
             )
         capture_console.print(cp_table)
+
+    if br.optimal_plan and len(br.risk_curve) > 1:
+        opt_table = Table(
+            title="Optimal Remediation Plan (Exact Hitting-Set)",
+            box=box.ASCII,
+            show_lines=False,
+        )
+        opt_table.add_column("Step", width=6)
+        opt_table.add_column("Fix Node", overflow="fold")
+        opt_table.add_column("Score", width=11)
+        opt_table.add_column("Chains Left", width=12)
+        opt_table.add_column("Jewels Saved", width=13)
+        for pt in br.risk_curve[1:]:
+            opt_table.add_row(
+                f"#{pt.step}",
+                pt.fix_label.replace(f"Fix #{pt.step}: ", ""),
+                f"{pt.score}/100 ({pt.grade})",
+                str(pt.chains_remaining),
+                str(pt.crown_jewels_protected),
+            )
+        capture_console.print(opt_table)
 
     if not active:
         capture_console.print("[bold green]PASS: No unsuppressed findings detected.[/bold green]")
@@ -175,6 +197,38 @@ def render_terminal_report(
             for check in narr.blue_team_checks[:2]:
                 branch.add(f"[dim]Blue Team Check: {check}[/dim]")
         capture_console.print(n_tree)
+
+    if max_code_frames > 0:
+        seen_cf_rules: set[str] = set()
+        cf_shown = 0
+        for finding in active:
+            if cf_shown >= max_code_frames:
+                break
+            if finding.severity not in {Severity.CRITICAL, Severity.HIGH}:
+                continue
+            if finding.rule_id in seen_cf_rules or finding.code_snippet is None:
+                continue
+            seen_cf_rules.add(finding.rule_id)
+            snip = finding.code_snippet
+            frame_lines = [
+                f"[bold red]{finding.severity.value}[/bold red][[bold]{finding.rule_id}[/bold]]: {finding.title}",
+                f"  --> {snip.file_path}:{snip.highlight_line}:{snip.highlight_col_start} [dim](confidence: {finding.confidence.value.upper()})[/dim]",
+                "   |",
+            ]
+            for ln, txt in snip.lines:
+                mark = ">" if ln == snip.highlight_line else " "
+                frame_lines.append(f"{ln:>3}{mark}| {txt}")
+                if ln == snip.highlight_line:
+                    pad = " " * max(0, snip.highlight_col_start - 1)
+                    span = "^" * max(1, min(40, snip.highlight_col_end - snip.highlight_col_start + 1))
+                    frame_lines.append(f"   | {pad}[bold red]{span}[/bold red] {finding.evidence[:90]}")
+            if finding.taint_trace:
+                frame_lines.append(f"   = trace: {' -> '.join(finding.taint_trace[:4])}")
+            if finding.remediation.steps:
+                frame_lines.append(f"   = help: {finding.remediation.steps[0][:100]}")
+            capture_console.print(Text.from_markup("\n".join(frame_lines)))
+            capture_console.print("")
+            cf_shown += 1
 
     seen_rules: set[str] = set()
     shown = 0

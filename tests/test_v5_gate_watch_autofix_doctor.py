@@ -93,7 +93,7 @@ def test_infera_doctor_cli() -> None:
     runner = CliRunner()
     res = runner.invoke(app, ["doctor"])
     assert res.exit_code == 0
-    assert "120" in res.output
-    assert "95" in res.output
-    assert "25" in res.output
-    assert "PromptAuditParser" in res.output
+    assert "130" in res.output
+    assert "100" in res.output
+    assert "30" in res.output
+    assert "KustomizeParser" in res.output

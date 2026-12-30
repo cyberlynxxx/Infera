@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "rag-proxy": {
+      "url": "http://0.0.0.0:9100/sse"
+    }
+  }
+}

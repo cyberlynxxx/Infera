@@ -14,6 +14,7 @@ from infera.parsers.github_actions import GitHubActionsParser
 from infera.parsers.helm import HelmParser
 from infera.parsers.iam_policy import IAMPolicyParser
 from infera.parsers.kubernetes import KubernetesParser
+from infera.parsers.kustomize import KustomizeParser
 from infera.parsers.model_supply_chain import ModelSupplyChainParser
 from infera.parsers.prompt_audit import PromptAuditParser
 from infera.parsers.pulumi import PulumiParser
@@ -34,6 +35,7 @@ def default_parsers(
         TFStateParser(),
         HelmParser(helm_values=helm_values),
         CloudFormationParser(),
+        KustomizeParser(),
         KubernetesParser(),
         DockerComposeParser(),
         DockerfileParser(),
@@ -67,6 +69,7 @@ __all__ = [
     "HelmParser",
     "IAMPolicyParser",
     "KubernetesParser",
+    "KustomizeParser",
     "ModelSupplyChainParser",
     "PromptAuditParser",
     "PulumiParser",

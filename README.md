@@ -17,17 +17,18 @@
 <p align="center">
   <a href="#quickstart">Quickstart</a> &middot;
   <a href="#why-infera">Why Infera</a> &middot;
+  <a href="#optimizer">Optimizer</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
-  <a href="#capabilities">Capabilities</a> &middot;
-  <a href="#rule-catalog">Rule Catalog</a> &middot;
-  <a href="#ci-integration">CI Integration</a>
+  <a href="#python-sdk">SDK</a> &middot;
+  <a href="#rule-catalog">Rules</a> &middot;
+  <a href="#ci-integration">CI</a>
 </p>
 
 ## Why Infera
 
 Single-file IaC scanners report each misconfiguration on its own. A public SageMaker notebook, a wildcard IAM role and an unencrypted RAG bucket become three unrelated tickets. Together they are one path to your training data.
 
-Infera parses Terraform, Pulumi, CloudFormation, Helm, Kubernetes, Compose, Dockerfiles, Python, TypeScript/JavaScript, system prompts, agent configs, model artifacts, GitHub Actions, GitLab CI and Bitbucket Pipelines into one dependency graph. It traces intra/interprocedural taint flows, scans high-entropy credentials, evaluates NetworkPolicy and firewall reachability, and finds multi-hop paths across notebooks, OIDC workflows, IAM roles, vector stores and agent runtimes. Then it ranks the single resources whose fix breaks the most paths.
+Infera parses Terraform, Pulumi, CloudFormation, Helm, Kustomize overlays, Kubernetes, Compose, Dockerfiles, Python, TypeScript/JavaScript, system prompts, agent configs, model artifacts, GitHub Actions, GitLab CI and Bitbucket Pipelines into one dependency graph. It traces intra/interprocedural and cross-file taint flows, scans high-entropy credentials, evaluates NetworkPolicy and firewall reachability, and finds multi-hop paths across notebooks, OIDC workflows, IAM roles, vector stores and agent runtimes. An exact minimum hitting-set solver then ranks the minimal set of fixes that removes the most paths.
 
 It runs fully offline. No cloud credentials, no network calls, no `terraform` or `helm` binary. The same input gives the same output.
 
@@ -35,7 +36,16 @@ It runs fully offline. No cloud credentials, no network calls, no `terraform` or
   <img alt="infera scan examples/ terminal output" src="docs/demo.svg" width="100%">
 </p>
 
-On the bundled `examples/` directory (43 files, 99 resources, 81 edges) a scan takes about a second and reports 207 active findings, 45 attack-chain instances covering all 25 chain types, and a Blast Radius score of 100/100.
+On the bundled `examples/` directory (60 files, 126 resources, 95 edges) a scan reports 253 active findings, 51 attack-chain instances covering all 30 chain types, and a Blast Radius score of 100/100. With `--cache` enabled, `infera bench examples/ --runs 3` reports a 2.49x warm-cache speedup under `tracemalloc` (7,017 ms cold to 2,818 ms p50 warm, 11.98 MiB peak memory).
+
+| Capability | Single-file regex IaC scanners | Infera v5.5.1 |
+| :--- | :--- | :--- |
+| Parsing | Regex / single-file YAML & HCL | Structured HCL2, CFN, Helm, Kustomize, K8s, AST, TS/JS |
+| Multi-hop paths | None | 30 cross-domain attack chains (`INF-CHN-001`..`030`) |
+| Prioritization | Raw alert count | Brandes centrality, dominators, exact minimum hitting-set |
+| Taint analysis | None | Intra/interprocedural Python + cross-file Python/TS taint |
+| Offline & credentials | Often requires cloud/API access | 100% offline, zero cloud credentials, zero CDN assets |
+| Remediation & CI | Text advice | Rollback auto-fix, `--git-patch`, `infera gate` attestation, CycloneDX 1.6 AI-BOM + VEX |
 
 ## Quickstart
 
@@ -48,14 +58,16 @@ pip install git+https://github.com/cyberlynxxx/infera.git
 Requires Python 3.11 or newer.
 
 ```bash
-infera scan .                                          # terminal report, exit 1 on high or critical findings
-infera scan . --format html --output report.html       # single-file offline dashboard with Copy Mermaid
+infera scan . --cache --workers 4                       # incremental SHA-256 cache + parallel parse
+infera scan . --format html --output report.html       # Cmd+K offline dashboard with minimap & syntax viewer
+infera bench . --runs 5                                # cold vs warm-cache latency & peak memory
+infera simulate . --optimal 3                          # exact optimal 3-fix bundle & Risk Reduction Curve
+infera test-rules examples/custom_rules                # run TP/TN tests on custom YAML rules
 infera query . "entry -> * -> crown_jewel" --format mermaid
 infera gate . --max-blast-radius 50 --attestation gate-att.json
 infera compliance . --framework all                    # OWASP LLM, ATLAS, NIST AI RMF, EU AI Act, ISO 42001
 infera fix . --dry-run                                 # unified diffs (--git-patch for git apply)
 infera baseline create . --output .infera-baseline.json
-infera simulate . --top 2                              # what-if: fix the top 2 chokepoints in memory
 infera bom . --with-vex --output ai-bom-vex.json       # CycloneDX 1.6 AI-BOM + VEX
 infera scan . --format pr-comment                      # PR review summary
 infera scan . --scan-git-history 20                    # optional read-only git secret scan
@@ -68,6 +80,18 @@ infera ui .                                            # local workbench on 127.
 
 `infera rules` lists every rule. `infera rules --list-packs` lists the policy packs.
 
+## Optimizer
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/chokepoint-curve-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/chokepoint-curve-light.svg">
+    <img alt="infera exact minimum hitting-set risk reduction curve" src="docs/chokepoint-curve-light.svg" width="100%">
+  </picture>
+</p>
+
+When chains overlap, fixing nodes strictly by raw alert count wastes effort. `infera` runs Brandes directed betweenness centrality, fixed-point dominator sets from a virtual super-entry, and a greedy warm-started branch-and-bound minimum hitting-set solver (`k = 1..5`). On `examples/`, the optimal 3-fix bundle (`aws_iam_role.c2c_esc_role`, `kustomize_overlay.prod`, `Deployment/ai-prod/public-rag-gateway`) cuts attack chains from 51 to 38 (13 broken), resolves 21 findings, and protects 2 crown jewels.
+
 ## Dashboard
 
 <p align="center">
@@ -79,8 +103,8 @@ infera ui .                                            # local workbench on 127.
 </p>
 
 - `--format html` writes one self-contained file. No scripts, stylesheets or fonts are loaded from the network, so it opens on an air-gapped machine.
-- The Blast Radius score (0 to 100) and the Chokepoint table tell you where one fix removes the most attack paths. Toggle Simulate Fix on a row to see the score move.
-- Dark and light themes follow your choice and are saved in `localStorage`. Views: Overview, Attack Graph, Findings, Compliance, AI-BOM. Print produces a clean white PDF.
+- Press `Cmd+K` / `Ctrl+K` to fuzzy-search nodes, rules, attack chains, and instant actions (`Simulate Optimal Top-3`, `Copy Mermaid`, `Export CycloneDX AI-BOM`, theme toggle).
+- The Attack Graph supports `0.25x` to `12.0x` cursor-centered zoom, Swimlane / Focused Chain / Hierarchical Tree layouts, inline search, and a live bottom-right minimap. Findings render zero-CDN syntax-highlighted source frames, confidence badges, cross-file taint traces, and side-by-side diffs.
 
 ## Architecture
 
@@ -100,11 +124,12 @@ Every parser emits normalized `ResourceNode` objects with the exact file and lin
 | Pulumi | `Pulumi.yaml` Python and TypeScript AI, IAM, S3, Vertex and Azure resources |
 | CloudFormation / SAM | YAML and JSON, `Parameters` defaults, `!Ref`, `!GetAtt`, `!Sub`, `!Join`, `!FindInMap` |
 | Helm | `Chart.yaml`, `values.yaml` (plus `--values`), `templates/*.yaml`, rendered offline |
+| Kustomize | `kustomization.yaml`, recursive bases, strategic merge & JSON6902 patches, `images`, `secretGenerator` |
 | Kubernetes | Multi-document YAML: workloads, Services, Ingress, NetworkPolicy, Roles, ClusterRoles and bindings |
 | Docker Compose | Services, ports, environment, `depends_on`, links, MLflow/MinIO/ClearML/W&B experiment stores |
 | Dockerfile | Multi-stage `FROM`, `USER`, `ENV`, `ARG`, `RUN`, `COPY`, `EXPOSE`, `CMD`, `HEALTHCHECK` |
-| Python | Stdlib `ast`: AI SDK imports, model loaders, agent tools, intra/interprocedural taint tracking (SSRF, SQLi, command/path), PII ingestion pipelines, hardcoded keys |
-| TypeScript / JS | `.ts`, `.tsx`, `.js`, `.mjs`: OpenAI/Anthropic/Vercel AI/MCP SDKs, browser key leaks, `child_process` exec, `eval`, unauth SSE/HTTP MCP, DOM/SQL sinks |
+| Python | Stdlib `ast`: AI SDK imports, model loaders, agent tools, intra/interprocedural + cross-file taint tracking (SSRF, SQLi, command/path), PII ingestion pipelines, hardcoded keys |
+| TypeScript / JS | `.ts`, `.tsx`, `.js`, `.mjs`: OpenAI/Anthropic/Vercel AI/MCP SDKs, browser key leaks, `child_process` exec, `eval`, unauth SSE/HTTP MCP, DOM/SQL sinks, cross-file exports |
 | Prompts & agents | `prompts/*.md`, `*.prompt.yaml`, `crew.yaml`, `langgraph.json`, `autogen*.json`: unframed variables, unbounded loops, auto-approved destructive tools, leaks |
 | Secrets | Shannon-entropy + provider-prefix scanner (`sk-`, `sk-proj-`, `sk-ant-`, `pcsk_`, `hf_`, `AIza`, `AKIA`, `ghp_`, `glpat-`, `xoxb-`, PEM) + optional `--scan-git-history N` |
 | Model artifacts | `tokenizer_config.json`, `.jinja` chat templates (SSTI), `requirements*.txt`, `pyproject.toml`, `package.json`, legacy `.pt`/`.pth`/`.pkl`/`.ckpt` weights |
@@ -118,26 +143,36 @@ Every parser emits normalized `ResourceNode` objects with the exact file and lin
 
 Findings are nodes in a graph. Infera links a resource to the IAM role, service account, image or workflow it uses, then walks from entry points to crown jewels. Each chain gets a rule ID. Each node gets a role (entry point, pivot, crown jewel) and a downstream-impact count.
 
-The Chokepoint table counts, per node, how many distinct chains pass through it. Fixing the top row removes 6 of 45 chains on `examples/`.
+The Chokepoint table counts, per node, how many distinct chains pass through it. Fixing the top row removes 7 of 51 chains on `examples/`.
 
 ```text
 +--------------------------------------------------------------------------------------------------------+
 | Infera Offline Cloud & AI Security Platform                                                            |
-| Files: 43 | Resources: 99 | Edges: 81 | Rules: 120 | Elapsed: 1128 ms                                  |
-| Blast Radius Score: 100/100 (Grade F) | Entry Points: 22 | Pivots: 31 | Crown Jewels: 27               |
-| Active: 207 (CRITICAL: 106, HIGH: 73, MEDIUM: 28, LOW: 0)                                              |
-| Suppressed: 0 | Baselined: 0 | Attack chains: 45                                                       |
+| Files: 60 | Resources: 126 | Edges: 95 | Rules: 130 | Elapsed: 1781 ms                                 |
+| Blast Radius Score: 100/100 (Grade F) | Entry Points: 28 | Pivots: 47 | Crown Jewels: 31               |
+| Active: 253 (CRITICAL: 123, HIGH: 94, MEDIUM: 36, LOW: 0)                                              |
+| Suppressed: 0 | Baselined: 0 | Attack chains: 51                                                       |
 +--------------------------------------------------------------------------------------------------------+
                                   Top Chokepoints (Remediation ROI)
 +---------------------------------------------------------------------------------------------------+
 | Rank  | Chokepoint Node                         | Role         | Chains Broken  | Path Reduction  |
 |-------+-----------------------------------------+--------------+----------------+-----------------|
-| #1    | aws_iam_role.c2c_esc_role               | pivot        | 6/45           | 13%             |
-| #2    | Deployment/ai-prod/public-rag-gateway   | pivot        | 3/45           | 7%              |
-| #3    | Deployment/helm-rag/helm-rag-stack-vllm | pivot        | 3/45           | 7%              |
-| #4    | Deployment/mlops/ray-serve-llm          | pivot        | 3/45           | 7%              |
-| #5    | pulumi_resource.rag-workbench           | pivot        | 3/45           | 7%              |
+| #1    | aws_iam_role.c2c_esc_role               | pivot        | 7/51           | 14%             |
+| #2    | Deployment/ai-kustomize/prod-vllm-serve | pivot        | 3/51           | 6%              |
+| #3    | Deployment/ai-prod/public-rag-gateway   | pivot        | 3/51           | 6%              |
+| #4    | Deployment/helm-rag/helm-rag-stack-vllm | pivot        | 3/51           | 6%              |
+| #5    | Deployment/mlops/ray-serve-llm          | pivot        | 3/51           | 6%              |
 +---------------------------------------------------------------------------------------------------+
+                Optimal Remediation Plan (Exact Hitting-Set)
++---------------------------------------------------------------------------+
+| Step   | Fix Node            | Score       | Chains Left  | Jewels Saved  |
+|--------+---------------------+-------------+--------------+---------------|
+| #1     | c2c_esc_role        | 100/100 (F) | 44           | 0             |
+| #2     | prod                | 100/100 (F) | 41           | 0             |
+| #3     | public-rag-gateway  | 100/100 (F) | 38           | 2             |
+| #4     | helm-rag-stack-vllm | 100/100 (F) | 35           | 3             |
+| #5     | rag-workbench       | 100/100 (F) | 32           | 5             |
++---------------------------------------------------------------------------+
 ```
 
 `--narrative` adds a phased MITRE ATLAS kill-chain narrative for every chain, with read-only checks a blue team can run to confirm the path exists in production.
@@ -152,7 +187,7 @@ infera simulate examples/ --fix aws_iam_role.c2c_esc_role --fix INF-K8S-001
 infera simulate examples/ --top 2 --format json
 ```
 
-On `examples/`, fixing the top two chokepoints takes the chain count from 45 to 36, active findings from 207 to 193, and protects 2 crown jewels. The score stays at 100 because the bundled examples are deliberately saturated.
+On `examples/`, fixing the optimal top three nodes takes the chain count from 51 to 38, active findings from 253 to 232, and protects 2 crown jewels. The score stays at 100 because the bundled examples are deliberately saturated.
 
 ### Compliance mapping and safe auto-fix
 
@@ -188,7 +223,7 @@ infera scan examples/multirepo_demo/repo_app examples/multirepo_demo/repo_infra
 
 ### AI-BOM and CycloneDX VEX
 
-`infera bom` writes a CycloneDX 1.6 bill of materials: models (Bedrock, Vertex, Azure, Hugging Face, vLLM, Ollama, Python and TS/JS model IDs), AI libraries from `pyproject.toml`, `requirements*.txt`, `package.json` and imports, MCP servers, gateways, vector databases and AI data stores. Each component carries its finding count and highest severity. On `examples/` it lists 60 components. Formats: `cyclonedx` (default), `terminal`, `markdown`.
+`infera bom` writes a CycloneDX 1.6 bill of materials: models (Bedrock, Vertex, Azure, Hugging Face, vLLM, Ollama, Python and TS/JS model IDs), AI libraries from `pyproject.toml`, `requirements*.txt`, `package.json` and imports, MCP servers, gateways, vector databases and AI data stores. Each component carries its finding count and highest severity. On `examples/` it lists 73 components. Formats: `cyclonedx` (default), `terminal`, `markdown`.
 
 Pass `--with-vex` on `infera bom` or use `infera scan . --format vex` to emit CycloneDX 1.6 VEX `vulnerabilities` with reachability states (`exploitable` on attack chains or entry points, `in_triage` when isolated, `not_affected` when suppressed, baselined, or mitigated by default-deny ingress `NetworkPolicy`).
 
@@ -204,8 +239,8 @@ Pass `--with-vex` on `infera bom` or use `infera scan . --format vex` to emit Cy
 
 | Pack | Rules | Focus |
 | :--- | ---: | :--- |
-| `eu-ai-act-high-risk` | 56 | EU AI Act Art. 10/12/15 controls: data governance, logging, encryption, guardrails, and supply-chain integrity. |
-| `zero-trust-agentic` | 62 | Agentic AI, MCP servers, AI gateways, Python agent AST tools, IAM/RBAC escalation, and CI/CD OIDC chains. |
+| `eu-ai-act-high-risk` | 62 | EU AI Act Art. 10/12/15 controls: data governance, logging, encryption, guardrails, and supply-chain integrity. |
+| `zero-trust-agentic` | 66 | Agentic AI, MCP servers, AI gateways, Python agent AST tools, IAM/RBAC escalation, and CI/CD OIDC chains. |
 | `finops-gpu` | 12 | GPU autoscaling bounds, rate/budget limits, idle auto-shutdown, job timeouts, and Denial-of-Wallet chains. |
 
 ```bash
@@ -239,6 +274,20 @@ infera gate . --max-blast-radius 50 --fail-on-chains --attestation gate-att.json
 `infera lsp` is a stdio language server. It publishes diagnostics on open, change and save, and returns quick fixes for rules that `infera fix` can repair. Setup for VS Code, Neovim and other clients is in [docs/ide-integration.md](docs/ide-integration.md).
 
 `infera ui <paths>` starts the dashboard as a local app. It binds to `127.0.0.1` and refuses other hosts unless you pass `--allow-remote`. Every `POST` needs a per-session token in `X-Infera-Token`. From the page you can simulate fixes, preview diffs, apply safe fixes and rescan.
+
+## Python SDK
+
+`infera` ships a PEP 561 typed API (`src/infera/py.typed`). See [docs/sdk.md](docs/sdk.md) for full signatures.
+
+```python
+import infera
+
+res = infera.scan("examples/vulnerable_aws_rag", use_cache=True, workers=4)
+sim = infera.simulate(res, optimal_k=3)
+bom = infera.generate_bom(res)
+gate = infera.evaluate_gate(res, max_blast_radius=50)
+paths = infera.query_graph(res, "entry -> * -> crown_jewel")
+```
 
 ## CI Integration
 
@@ -362,11 +411,13 @@ Exit codes: `0` no unsuppressed finding at or above `--fail-on`; `1` at least on
 | Prompt and agent guardrails | `INF-PRM-001` to `INF-PRM-004` | 4 | Unframed system prompts, unbounded loops, auto-approved destructive tools, prompt leaks |
 | Secrets, Pulumi, multi-CI | `INF-SEC-001` to `INF-SEC-003` | 3 | High-entropy/prefix secrets, GitLab/Bitbucket CI, Pulumi AI/IAM resources |
 | Data governance and MLOps | `INF-DAT-001` to `INF-DAT-003` | 3 | Unredacted PII in RAG/training, exposed MLflow/MinIO, missing LLM guardrails |
-| Attack chains | `INF-CHN-001` to `INF-CHN-025` | 25 | Multi-hop paths across the graph |
-| **Total** | | **120** | |
+| Kustomize overlays | `INF-KST-001` to `INF-KST-003` | 3 | Overlay security regressions, plaintext secretGenerator, :latest AI image overrides |
+| Cross-file taint & secrets | `INF-XFL-001` to `INF-XFL-002` | 2 | Multi-file SSRF/RCE/SQLi taint flows, shared hardcoded AI/vector configs |
+| Attack chains | `INF-CHN-001` to `INF-CHN-030` | 30 | Multi-hop paths across the graph |
+| **Total** | | **130** | |
 
 <details>
-<summary>View all 120 built-in rules and 25 attack chains</summary>
+<summary>View all 130 built-in rules and 30 attack chains</summary>
 
 #### AWS AI
 
@@ -558,6 +609,21 @@ Exit codes: `0` no unsuppressed finding at or above `--fail-on`; `1` at least on
 | `INF-DAT-002` | CRITICAL | LLM03, AML.T0010 | ML Experiment Tracking or Artifact Store Exposed Without Auth/TLS |
 | `INF-DAT-003` | MEDIUM | LLM05, AML.T0051 | Public LLM Gateway or Endpoint Missing Output Guardrail/Moderation |
 
+#### Kustomize overlays
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-KST-001` | HIGH | LLM06, AML.T0040 | Kustomize Overlay Patch Weakens Base Workload Security |
+| `INF-KST-002` | CRITICAL | LLM02, AML.T0025 | Kustomize secretGenerator Embeds Plaintext AI/Cloud Credentials |
+| `INF-KST-003` | MEDIUM | LLM03, AML.T0010 | Kustomize Images Overrides AI/ML Workload With Mutable :latest Tag |
+
+#### Cross-file taint & secrets
+
+| Rule | Severity | OWASP LLM / ATLAS | Title |
+| :--- | :--- | :--- | :--- |
+| `INF-XFL-001` | CRITICAL | LLM06, AML.T0040 | Cross-File Tainted Input Reaches Imported SSRF/RCE/SQLi Sink |
+| `INF-XFL-002` | HIGH | LLM02, AML.T0025 | Cross-File Shared Config Exports Hardcoded AI/Vector Credentials |
+
 #### Attack chains
 
 | Rule | Severity | OWASP LLM / ATLAS | Title |
@@ -587,14 +653,22 @@ Exit codes: `0` no unsuppressed finding at or above `--fail-on`; `1` at least on
 | `INF-CHN-023` | CRITICAL | LLM03, AML.T0010 | Unauthenticated MLflow/MinIO -> Model Poisoning -> Reachable LLM |
 | `INF-CHN-024` | CRITICAL | LLM06, AML.T0044 | Pulumi Over-Privileged AI Stack -> Exposed Service -> Data Exfiltration |
 | `INF-CHN-025` | CRITICAL | LLM02, AML.T0024 | Unredacted PII RAG Ingestion -> Unmoderated Public LLM -> Data Leak |
+| `INF-CHN-026` | CRITICAL | LLM06, AML.T0040 | Cross-File Tainted API/MCP Handler -> Helper Sink -> Cloud Pivot |
+| `INF-CHN-027` | CRITICAL | LLM06, AML.T0044 | Kustomize Overlay Regression -> Privileged AI Pod -> Cluster Risk |
+| `INF-CHN-028` | CRITICAL | LLM02, AML.T0025 | Kustomize Plaintext secretGenerator -> Exposed Workload -> AI Takeover |
+| `INF-CHN-029` | CRITICAL | LLM02, AML.T0025 | Cross-File Shared Secret Config -> Exposed Agent/MCP Surface |
+| `INF-CHN-030` | CRITICAL | LLM03, AML.T0010 | Unpinned Kustomize AI Image -> Unbounded/Exposed Endpoint |
 
 </details>
 
 ---
 
 <p align="center">
+  <a href="docs/architecture.md">Architecture</a> &middot;
+  <a href="docs/sdk.md">Python SDK</a> &middot;
+  <a href="docs/custom-rules.md">Custom rules</a> &middot;
+  <a href="docs/ide-integration.md">IDE integration</a> &middot;
   <a href="CONTRIBUTING.md">Contributing</a> &middot;
   <a href="SECURITY.md">Security</a> &middot;
-  <a href="docs/ide-integration.md">IDE integration</a> &middot;
   <a href="LICENSE">MIT License</a>
 </p>

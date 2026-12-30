@@ -49,6 +49,25 @@ _SECURITY_SEVERITY_SCORE: dict[Severity, str] = {
 }
 
 
+class Confidence(StrEnum):
+    """Calibrated confidence level for a static finding."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class CodeSnippet(BaseModel):
+    """Source context excerpt for Rustc-style terminal and UI code frames."""
+
+    file_path: str
+    start_line: int = Field(ge=1)
+    highlight_line: int = Field(ge=1)
+    highlight_col_start: int = Field(default=1, ge=1)
+    highlight_col_end: int = Field(default=1, ge=1)
+    lines: list[tuple[int, str]] = Field(default_factory=list)
+
+
 class ComplianceMapping(BaseModel):
     """Framework mappings for a security rule or finding."""
 
@@ -99,3 +118,5 @@ class Finding(BaseModel):
     chain_nodes: list[str] = Field(default_factory=list)
     chain_edges: list[str] = Field(default_factory=list)
     taint_trace: list[str] = Field(default_factory=list)
+    confidence: Confidence = Confidence.HIGH
+    code_snippet: CodeSnippet | None = None

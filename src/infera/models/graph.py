@@ -33,6 +33,34 @@ class ChokepointInsight(BaseModel):
     summary: str
 
 
+class OptimalFixStep(BaseModel):
+    """Single step in the mathematically optimal k-fix remediation plan."""
+
+    rank: int = Field(ge=1)
+    node_id: str
+    node_address: str
+    node_role: NodeRole
+    incremental_chains_broken: int = 0
+    cumulative_chains_broken: int = 0
+    total_chains: int = 0
+    cumulative_reduction_pct: float = 0.0
+    dominator_coverage: int = 0
+    betweenness: float = 0.0
+
+
+class RiskCurvePoint(BaseModel):
+    """Cumulative risk-reduction curve point after applying step k fixes."""
+
+    step: int = Field(ge=0)
+    fix_label: str
+    score: int = Field(default=0, ge=0, le=100)
+    grade: str = "A"
+    chains_remaining: int = 0
+    chains_broken: int = 0
+    crown_jewels_protected: int = 0
+    risk_eliminated_pct: float = 0.0
+
+
 class BlastRadiusReport(BaseModel):
     """Deterministic blast-radius scoring and chokepoint prioritization."""
 
@@ -45,6 +73,10 @@ class BlastRadiusReport(BaseModel):
     node_roles: dict[str, NodeRole] = Field(default_factory=dict)
     downstream_impact: dict[str, int] = Field(default_factory=dict)
     chokepoints: list[ChokepointInsight] = Field(default_factory=list)
+    optimal_plan: list[OptimalFixStep] = Field(default_factory=list)
+    risk_curve: list[RiskCurvePoint] = Field(default_factory=list)
+    betweenness_centrality: dict[str, float] = Field(default_factory=dict)
+    dominators: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class EdgeType(StrEnum):

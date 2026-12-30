@@ -96,6 +96,7 @@ class GraphBuilder:
         self._link_docker_compose_services(graph)
         self._link_code_to_cloud(graph)
         self._link_v5_domains(graph)
+        self._link_v55_domains(graph)
         self._link_cross_repo(graph)
         annotate_escalation_edges(graph)
         annotate_network_reachability(graph)
@@ -817,6 +818,36 @@ class GraphBuilder:
                 if wl.id != dp.id and str(wl.metadata.get("scope", ".")) == dp_scope:
                     graph.add_edge(
                         ResourceEdge(source_id=dp.id, target_id=wl.id, edge_type=EdgeType.CONNECTS_TO, label="ingests to")
+                    )
+
+    def _link_v55_domains(self, graph: InfrastructureGraph) -> None:
+        xfl_taints = graph.get_by_type("cross_file_taint")
+        xfl_secrets = graph.get_by_type("cross_file_secret_config")
+        overlays = graph.get_by_type("kustomize_overlay")
+        cloud_pivots = graph.get_by_type("aws_instance", "aws_launch_template", "aws_iam_role", "aws_s3_bucket", "k8s_deployment", "k8s_statefulset")
+        agent_nodes = graph.get_by_type("agentic_mcp_server", "ts_mcp_server", "agentic_gateway", "k8s_deployment", "docker_compose_service")
+        k8s_nodes = graph.get_by_type("k8s_deployment", "k8s_statefulset", "k8s_pod", "k8s_service")
+
+        for xt in xfl_taints:
+            xs = str(xt.metadata.get("scope", "."))
+            for cp in cloud_pivots:
+                if str(cp.metadata.get("scope", ".")) == xs:
+                    graph.add_edge(
+                        ResourceEdge(source_id=xt.id, target_id=cp.id, edge_type=EdgeType.CONNECTS_TO, label="cross-file taint pivot")
+                    )
+        for sec in xfl_secrets:
+            ss = str(sec.metadata.get("scope", "."))
+            for ag in agent_nodes:
+                if str(ag.metadata.get("scope", ".")) == ss:
+                    graph.add_edge(
+                        ResourceEdge(source_id=sec.id, target_id=ag.id, edge_type=EdgeType.REFERENCES, label="shared secret config")
+                    )
+        for ov in overlays:
+            ov_name = str(ov.metadata.get("kustomize_overlay", ""))
+            for kn in k8s_nodes:
+                if str(kn.metadata.get("kustomize_overlay", "")) == ov_name and kn.id != ov.id:
+                    graph.add_edge(
+                        ResourceEdge(source_id=ov.id, target_id=kn.id, edge_type=EdgeType.DEPLOYS_IMAGE, label="kustomize overlay")
                     )
 
     def _link_tfstate_and_backends(self, graph: InfrastructureGraph) -> None:

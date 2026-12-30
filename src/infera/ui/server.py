@@ -171,12 +171,14 @@ def _make_handler() -> type[BaseHTTPRequestHandler]:
                 fix_nodes = [str(x) for x in body.get("fix_nodes", [])] if isinstance(body.get("fix_nodes"), list) else []
                 fix_rules = [str(x) for x in body.get("fix_rules", [])] if isinstance(body.get("fix_rules"), list) else []
                 top_n = int(body["top"]) if isinstance(body.get("top"), int) else 0
+                optimal_k = int(body["optimal"]) if isinstance(body.get("optimal"), int) else 0
                 with self.server.lock:
                     sim = simulate_remediation(
                         self.server.last_result,
                         fix_nodes=fix_nodes,
                         fix_rules=fix_rules,
                         top_chokepoints=top_n,
+                        optimal_k=optimal_k,
                     )
                 self._send_json(HTTPStatus.OK, sim.model_dump(mode="json"))
                 return
