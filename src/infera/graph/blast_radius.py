@@ -41,7 +41,11 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "ts_mcp_server",
         "model_artifact_config",
         "model_weight_artifact",
+        "secret_leak",
+        "data_pipeline",
     }:
+        return NodeRole.CROWN_JEWEL
+    if rtype == "pulumi_resource" and str(node.attributes.get("canonical_type", "")) in {"aws_s3_bucket", "aws_iam_role_policy", "aws_iam_policy"}:
         return NodeRole.CROWN_JEWEL
     if is_vector_db(node) and rtype != "aws_opensearchserverless_security_policy":
         return NodeRole.CROWN_JEWEL
@@ -55,6 +59,9 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "k8s_ingress",
         "k8s_service",
         "github_actions_workflow",
+        "gitlab_ci_pipeline",
+        "bitbucket_pipeline",
+        "prompt_template",
         "aws_sagemaker_notebook_instance",
         "google_workbench_instance",
         "google_notebooks_instance",
@@ -94,6 +101,8 @@ def classify_node_role(node: ResourceNode, graph: InfrastructureGraph) -> NodeRo
         "aws_instance",
         "aws_launch_template",
         "k8s_networkpolicy",
+        "agent_config",
+        "pulumi_resource",
     }:
         return NodeRole.PIVOT
 

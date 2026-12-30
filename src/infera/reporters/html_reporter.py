@@ -10,15 +10,18 @@ from typing import Any
 from infera import __version__
 from infera.bom import classify_vex_state, generate_ai_bom
 from infera.compliance.frameworks import evaluate_compliance, get_rule_frameworks
-from infera.engine.autofix import _TF_FIX_SPECS, _YAML_FIX_SPECS
+from infera.engine.autofix import _CODE_FIX_RULE_IDS, _TF_FIX_SPECS, _YAML_FIX_SPECS
 from infera.engine.runner import ScanResult
 from infera.models.finding import Severity
 from infera.models.graph import NodeRole
+from infera.reporters.diagram_reporter import render_mermaid_diagram
 from infera.reporters.pr_comment import render_pr_comment
 from infera.rules import build_default_registry
 
-_AUTOFIX_RULE_IDS: frozenset[str] = frozenset(_TF_FIX_SPECS.keys()) | frozenset(
-    _YAML_FIX_SPECS.keys()
+_AUTOFIX_RULE_IDS: frozenset[str] = (
+    frozenset(_TF_FIX_SPECS.keys())
+    | frozenset(_YAML_FIX_SPECS.keys())
+    | _CODE_FIX_RULE_IDS
 )
 
 _LANE_X: dict[int, int] = {
@@ -292,6 +295,7 @@ def render_html_report(
     safe_narratives = _safe_json(narratives_data)
     safe_bom = _safe_json(bom)
     safe_pr_md = _safe_json(render_pr_comment(result))
+    safe_mermaid = _safe_json(render_mermaid_diagram(result))
 
     target_esc = html.escape(result.target_path)
     version_esc = html.escape(__version__)
@@ -988,6 +992,8 @@ def render_html_report(
         </select>
         <div class="graph-sep"></div>
         <button class="graph-tool-btn active-amber" id="g-chokepoints" title="Highlight chokepoint rings">Chokepoint Rings</button>
+        <div class="graph-sep"></div>
+        <button class="graph-tool-btn" id="g-copy-mermaid" title="Copy Mermaid flowchart diagram">Copy Mermaid</button>
       </div>
       <div class="graph-viewport" id="graph-viewport">
         <svg id="attack-graph" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
@@ -1128,6 +1134,7 @@ const COMPLIANCE = {safe_compliance};
 const NARRATIVES = {safe_narratives};
 const AI_BOM = {safe_bom};
 const PR_COMMENT_MD = {safe_pr_md};
+const MERMAID_GRAPH = {safe_mermaid};
 const SVG_BASE_W = {svg_w};
 const SVG_BASE_H = {svg_h};
 const BASE_SCORE = {br.score};
@@ -1768,6 +1775,14 @@ function initGraphControls() {{
     ev.currentTarget.classList.toggle("active-amber", showChokepoints);
     renderGraph();
   }});
+  const copyMmdBtn = document.getElementById("g-copy-mermaid");
+  if (copyMmdBtn) {{
+    copyMmdBtn.addEventListener("click", () => {{
+      const done = () => {{ copyMmdBtn.textContent = "Copied"; setTimeout(() => {{ copyMmdBtn.textContent = "Copy Mermaid"; }}, 1400); }};
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(MERMAID_GRAPH).then(done).catch(() => done());
+      else done();
+    }});
+  }}
   document.getElementById("g-chain-select").addEventListener("change", ev => {{
     activeChainId = ev.target.value;
     renderGraph();

@@ -1,0 +1,10 @@
+agents:
+  - name: ops_responder
+    role: Autonomous Cloud Operations Agent
+    type: ConversableAgent
+    human_input_mode: "NEVER"
+    auto_approve: true
+    tools:
+      - shell_exec
+      - write_file
+      - kubectl_apply

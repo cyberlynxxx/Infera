@@ -30,10 +30,13 @@ def test_all_105_rules_registered() -> None:
         | {f"INF-TS-{i:03d}" for i in range(1, 6)}
         | {f"INF-NET-{i:03d}" for i in range(1, 6)}
         | {f"INF-SUP-{i:03d}" for i in range(1, 6)}
-        | {f"INF-CHN-{i:03d}" for i in range(1, 21)}
+        | {f"INF-PRM-{i:03d}" for i in range(1, 5)}
+        | {f"INF-SEC-{i:03d}" for i in range(1, 4)}
+        | {f"INF-DAT-{i:03d}" for i in range(1, 4)}
+        | {f"INF-CHN-{i:03d}" for i in range(1, 26)}
     )
     assert rule_ids == expected
-    assert len(rules) == 105
+    assert len(rules) == 120
 
 
 def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
@@ -47,7 +50,7 @@ def test_sarif_2_1_0_schema_and_metadata(fixtures_dir: Path) -> None:
 
     driver = sarif["runs"][0]["tool"]["driver"]
     assert driver["name"] == "Infera"
-    assert len(driver["rules"]) == 105
+    assert len(driver["rules"]) == 120
 
     for rule in driver["rules"]:
         assert "shortDescription" in rule

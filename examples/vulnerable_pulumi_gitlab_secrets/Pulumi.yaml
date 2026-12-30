@@ -1,0 +1,3 @@
+name: ai-rag-pulumi-stack
+runtime: python
+description: Intentionally vulnerable Pulumi AI stack for Infera v5.0.0 verification.

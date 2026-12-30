@@ -1,4 +1,4 @@
-"""5-framework AI security & governance compliance mapping for all 60 Infera rules."""
+"""5-framework AI security & governance compliance mapping for all 120 Infera rules."""
 
 from __future__ import annotations
 
@@ -119,6 +119,21 @@ _EXTRA_FRAMEWORK_MAP: dict[str, dict[str, list[str]]] = {
     "INF-CHN-018": {"nist": ["MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
     "INF-CHN-019": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.7.3"]},
     "INF-CHN-020": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-PRM-001": {"nist": ["MAP 3.4", "MEASURE 2.6"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-PRM-002": {"nist": ["MEASURE 2.6", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.8.4"]},
+    "INF-PRM-003": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-PRM-004": {"nist": ["GOVERN 1.2"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-SEC-001": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-SEC-002": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-SEC-003": {"nist": ["MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-DAT-001": {"nist": ["GOVERN 1.2"], "eu_ai_act": ["Art. 10"], "iso42001": ["A.7.3"]},
+    "INF-DAT-002": {"nist": ["MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.7.3"]},
+    "INF-DAT-003": {"nist": ["MEASURE 2.6"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-CHN-021": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-CHN-022": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-CHN-023": {"nist": ["MAP 3.4", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.6.2.6"]},
+    "INF-CHN-024": {"nist": ["GOVERN 1.2", "MANAGE 2.4"], "eu_ai_act": ["Art. 15"], "iso42001": ["A.9.3"]},
+    "INF-CHN-025": {"nist": ["GOVERN 1.2", "MEASURE 2.6"], "eu_ai_act": ["Art. 10", "Art. 15"], "iso42001": ["A.7.3"]},
 }
 
 FRAMEWORK_LABELS: dict[str, str] = {

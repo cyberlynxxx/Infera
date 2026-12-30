@@ -31,8 +31,11 @@ POLICY_PACKS: dict[str, PolicyPack] = {
                 "INF-APP-001", "INF-APP-002", "INF-APP-005", "INF-APP-006",
                 "INF-NET-002", "INF-NET-003", "INF-NET-005",
                 "INF-SUP-003", "INF-SUP-004", "INF-SUP-005",
+                "INF-PRM-001", "INF-PRM-004",
+                "INF-DAT-001", "INF-DAT-002", "INF-DAT-003",
                 "INF-CHN-001", "INF-CHN-002", "INF-CHN-003", "INF-CHN-008", "INF-CHN-009",
                 "INF-CHN-010", "INF-CHN-013", "INF-CHN-014", "INF-CHN-019", "INF-CHN-020",
+                "INF-CHN-023", "INF-CHN-025",
             }
         ),
     ),
@@ -50,9 +53,12 @@ POLICY_PACKS: dict[str, PolicyPack] = {
                 "INF-TS-001", "INF-TS-002", "INF-TS-003", "INF-TS-004", "INF-TS-005",
                 "INF-NET-001", "INF-NET-002", "INF-NET-003", "INF-NET-004",
                 "INF-SUP-001", "INF-SUP-002",
+                "INF-PRM-001", "INF-PRM-002", "INF-PRM-003", "INF-PRM-004",
+                "INF-SEC-001", "INF-SEC-002", "INF-SEC-003",
                 "INF-CHN-002", "INF-CHN-004", "INF-CHN-005", "INF-CHN-006", "INF-CHN-007",
                 "INF-CHN-011", "INF-CHN-012", "INF-CHN-013", "INF-CHN-014",
                 "INF-CHN-016", "INF-CHN-017", "INF-CHN-018",
+                "INF-CHN-021", "INF-CHN-022", "INF-CHN-024",
             }
         ),
     ),
@@ -63,6 +69,7 @@ POLICY_PACKS: dict[str, PolicyPack] = {
             {
                 "INF-FIN-001", "INF-FIN-002", "INF-FIN-003", "INF-FIN-004",
                 "INF-MLO-003", "INF-MLO-004",
+                "INF-PRM-002",
                 "INF-K8S-001", "INF-K8S-003",
                 "INF-AGT-004",
                 "INF-CHN-004", "INF-CHN-015",

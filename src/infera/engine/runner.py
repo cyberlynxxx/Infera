@@ -25,8 +25,9 @@ from infera.graph.narratives import generate_kill_chain_narratives
 from infera.models.finding import Finding, Severity
 from infera.models.graph import BlastRadiusReport, InfrastructureGraph, KillChainNarrative
 from infera.models.resource import ResourceNode
-from infera.parsers import BaseParser, default_parsers
+from infera.parsers import BaseParser, default_parsers, supplemental_parsers
 from infera.parsers.base import to_posix_relpath
+from infera.parsers.secrets_entropy import scan_git_history_secrets
 from infera.rules import RuleRegistry, build_default_registry
 
 _DEFAULT_IGNORE_DIRS = frozenset(
@@ -132,6 +133,7 @@ def _parse_single_file(
     root_dir: Path,
     parsers: list[BaseParser],
     *,
+    extra_parsers: list[BaseParser] | None = None,
     repo_label: str = "",
     path_prefix: str = "",
 ) -> tuple[bool, list[ResourceNode], list[InlineIgnoreDirective], str | None]:
@@ -140,28 +142,43 @@ def _parse_single_file(
         if parser.can_parse(file_path):
             matched_parser = parser
             break
-    if matched_parser is None:
+
+    matched_extras = [p for p in (extra_parsers or []) if p.can_parse(file_path)]
+    if matched_parser is None and not matched_extras:
         return (False, [], [], None)
 
     rel_path = to_posix_relpath(file_path, root_dir)
     display_rel = f"{path_prefix}/{rel_path}" if path_prefix else rel_path
     directives = scan_inline_ignores(file_path, display_rel)
     logical_repo = _infer_repo_root(file_path, root_dir, repo_label)
-    try:
-        parsed_nodes = matched_parser.parse(file_path, root_dir=root_dir)
-        adjusted: list[ResourceNode] = []
-        for n in parsed_nodes:
-            loc = n.location.model_copy(update={"file_path": display_rel}) if path_prefix else n.location
-            meta = dict(n.metadata)
-            nid = n.id
-            if path_prefix:
-                scoped_val = f"{path_prefix}/{meta.get('scope', '.')}".replace("/.", "")
-                meta["scope"] = scoped_val
-                nid = f"{scoped_val}::{n.address}"
-            adjusted.append(n.model_copy(update={"id": nid, "location": loc, "repo_root": logical_repo, "metadata": meta}))
-        return (True, adjusted, directives, None)
-    except Exception as exc:
-        return (True, [], directives, f"{display_rel}: {exc}")
+    parsed_nodes: list[ResourceNode] = []
+    err_msg: str | None = None
+    if matched_parser is not None:
+        try:
+            parsed_nodes.extend(matched_parser.parse(file_path, root_dir=root_dir))
+        except Exception as exc:
+            err_msg = f"{display_rel}: {exc}"
+    for extra in matched_extras:
+        try:
+            parsed_nodes.extend(extra.parse(file_path, root_dir=root_dir))
+        except Exception as exc:
+            if err_msg is None:
+                err_msg = f"{display_rel}: {exc}"
+
+    if not parsed_nodes and matched_parser is None:
+        return (False, [], directives, err_msg)
+
+    adjusted: list[ResourceNode] = []
+    for n in parsed_nodes:
+        loc = n.location.model_copy(update={"file_path": display_rel}) if path_prefix else n.location
+        meta = dict(n.metadata)
+        nid = n.id
+        if path_prefix:
+            scoped_val = f"{path_prefix}/{meta.get('scope', '.')}".replace("/.", "")
+            meta["scope"] = scoped_val
+            nid = f"{scoped_val}::{n.address}"
+        adjusted.append(n.model_copy(update={"id": nid, "location": loc, "repo_root": logical_repo, "metadata": meta}))
+    return (True, adjusted, directives, err_msg)
 
 
 class ScanRunner:
@@ -171,9 +188,13 @@ class ScanRunner:
         self,
         *,
         parsers: list[BaseParser] | None = None,
+        extra_parsers: list[BaseParser] | None = None,
         registry: RuleRegistry | None = None,
     ) -> None:
         self.parsers = parsers if parsers is not None else default_parsers()
+        self.extra_parsers = extra_parsers if extra_parsers is not None else (
+            [] if parsers is not None else supplemental_parsers()
+        )
         self.registry = registry if registry is not None else build_default_registry()
         self.graph_builder = GraphBuilder()
 
@@ -191,6 +212,7 @@ class ScanRunner:
         baseline: BaselineFile | None = None,
         git_diff_base: str | None = None,
         git_changed_files: list[str] | None = None,
+        scan_git_history: int = 0,
         workers: int = 1,
         today: date | None = None,
     ) -> ScanResult:
@@ -229,6 +251,7 @@ class ScanRunner:
                             item[0],
                             item[1],
                             active_parsers,
+                            extra_parsers=self.extra_parsers,
                             repo_label=item[2],
                             path_prefix=item[3],
                         ),
@@ -241,6 +264,7 @@ class ScanRunner:
                     item[0],
                     item[1],
                     active_parsers,
+                    extra_parsers=self.extra_parsers,
                     repo_label=item[2],
                     path_prefix=item[3],
                 )
@@ -255,6 +279,12 @@ class ScanRunner:
             inline_directives.extend(directives)
             if err is not None:
                 parse_errors.append(err)
+
+        if scan_git_history > 0:
+            for t in targets:
+                t_label = t.name if is_multi else ""
+                for sn in scan_git_history_secrets(t, commits=scan_git_history):
+                    nodes.append(sn.model_copy(update={"repo_root": t_label}) if t_label else sn)
 
         # Sort nodes deterministically before graph construction.
         nodes.sort(key=lambda n: (n.location.file_path, n.location.start_line, n.address))

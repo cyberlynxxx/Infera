@@ -40,6 +40,12 @@ class ResourceSource(StrEnum):
     DOCKERFILE = "dockerfile"
     TS_JS = "ts_js"
     MODEL_ARTIFACT = "model_artifact"
+    PROMPT_AUDIT = "prompt_audit"
+    SECRETS_ENTROPY = "secrets_entropy"
+    PULUMI = "pulumi"
+    GITLAB_CI = "gitlab_ci"
+    BITBUCKET_CI = "bitbucket_ci"
+    DATA_PIPELINE = "data_pipeline"
 
 
 class FileLocation(BaseModel):

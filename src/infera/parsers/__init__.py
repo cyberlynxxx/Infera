@@ -6,6 +6,7 @@ from pathlib import Path
 
 from infera.parsers.agentic import AgenticConfigParser
 from infera.parsers.base import BaseParser
+from infera.parsers.ci_multi import GitLabBitbucketCIParser
 from infera.parsers.cloudformation import CloudFormationParser
 from infera.parsers.docker_compose import DockerComposeParser
 from infera.parsers.dockerfile import DockerfileParser
@@ -14,7 +15,10 @@ from infera.parsers.helm import HelmParser
 from infera.parsers.iam_policy import IAMPolicyParser
 from infera.parsers.kubernetes import KubernetesParser
 from infera.parsers.model_supply_chain import ModelSupplyChainParser
+from infera.parsers.prompt_audit import PromptAuditParser
+from infera.parsers.pulumi import PulumiParser
 from infera.parsers.python_ast import PythonASTParser
+from infera.parsers.secrets_entropy import SecretsEntropyParser
 from infera.parsers.terraform import TerraformParser
 from infera.parsers.tfstate import TFStateParser
 from infera.parsers.ts_js_ast import TSJSParser
@@ -34,11 +38,21 @@ def default_parsers(
         DockerComposeParser(),
         DockerfileParser(),
         GitHubActionsParser(),
+        GitLabBitbucketCIParser(),
         AgenticConfigParser(),
         IAMPolicyParser(),
         PythonASTParser(),
         TSJSParser(),
         ModelSupplyChainParser(),
+    ]
+
+
+def supplemental_parsers() -> list[BaseParser]:
+    """Return supplemental parsers that enrich files without exclusive ownership."""
+    return [
+        PromptAuditParser(),
+        SecretsEntropyParser(),
+        PulumiParser(),
     ]
 
 
@@ -49,13 +63,18 @@ __all__ = [
     "DockerComposeParser",
     "DockerfileParser",
     "GitHubActionsParser",
+    "GitLabBitbucketCIParser",
     "HelmParser",
     "IAMPolicyParser",
     "KubernetesParser",
     "ModelSupplyChainParser",
+    "PromptAuditParser",
+    "PulumiParser",
     "PythonASTParser",
+    "SecretsEntropyParser",
     "TFStateParser",
     "TSJSParser",
     "TerraformParser",
     "default_parsers",
+    "supplemental_parsers",
 ]

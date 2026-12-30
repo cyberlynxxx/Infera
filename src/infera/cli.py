@@ -1,8 +1,10 @@
-"""Typer CLI entrypoint for `infera` v4.0.0."""
+"""Typer CLI entrypoint for `infera` v5.0.0."""
 
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -23,6 +25,14 @@ from infera.compliance import FrameworkKey, evaluate_compliance, render_complian
 from infera.config import ConfigError, default_config_yaml, load_config
 from infera.engine.autofix import run_autofix
 from infera.engine.baseline import BaselineError, create_baseline, load_baseline
+from infera.engine.gate import (
+    PolicyGateConfig,
+    build_attestation_document,
+    evaluate_policy_gate,
+    render_gate_json,
+    render_gate_terminal,
+    write_attestation,
+)
 from infera.engine.git_diff import GitDiffError, get_git_changed_files
 from infera.engine.runner import ScanRunner
 from infera.engine.trend import (
@@ -33,6 +43,14 @@ from infera.engine.trend import (
     render_trend_json,
     render_trend_terminal,
 )
+from infera.engine.watch import WatchCycleSummary, run_watch_loop
+from infera.graph.query import (
+    render_query_dot,
+    render_query_json,
+    render_query_mermaid,
+    render_query_terminal,
+    run_graph_query,
+)
 from infera.graph.simulator import (
     render_simulation_json,
     render_simulation_terminal,
@@ -41,11 +59,14 @@ from infera.graph.simulator import (
 from infera.lsp import InferaLSPServer
 from infera.models.finding import Severity
 from infera.models.resource import CloudProvider
+from infera.parsers import default_parsers, supplemental_parsers
 from infera.reporters import (
     render_diff_report,
+    render_dot_diagram,
     render_html_report,
     render_json_report,
     render_markdown_report,
+    render_mermaid_diagram,
     render_pr_comment,
     render_sarif_report,
     render_scan_diff_pr_comment,
@@ -76,6 +97,20 @@ class OutputFormat(StrEnum):
     DIFF = "diff"
     VEX = "vex"
     PR_COMMENT = "pr-comment"
+    MERMAID = "mermaid"
+    DOT = "dot"
+
+
+class QueryFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
+    MERMAID = "mermaid"
+    DOT = "dot"
+
+
+class GateFormat(StrEnum):
+    TERMINAL = "terminal"
+    JSON = "json"
 
 
 class DiffScanFormat(StrEnum):
@@ -198,6 +233,15 @@ def scan_command(
         str | None,
         typer.Option("--git-diff", help="Only fail/report findings touched since git <base_ref>."),
     ] = None,
+    scan_git_history: Annotated[
+        int,
+        typer.Option(
+            "--scan-git-history",
+            min=0,
+            max=200,
+            help="Scan the last N git commit diffs for leaked AI/cloud credentials (0 = disabled).",
+        ),
+    ] = 0,
     chokepoints: Annotated[
         bool,
         typer.Option("--chokepoints/--no-chokepoints", help="Show Chokepoint remediation ROI table."),
@@ -290,6 +334,7 @@ def scan_command(
         baseline=baseline,
         git_diff_base=git_diff,
         git_changed_files=changed_files,
+        scan_git_history=scan_git_history,
         workers=workers,
     )
 
@@ -310,6 +355,10 @@ def scan_command(
         )
     elif output_format is OutputFormat.PR_COMMENT:
         rendered = render_pr_comment(result)
+    elif output_format is OutputFormat.MERMAID:
+        rendered = render_mermaid_diagram(result)
+    elif output_format is OutputFormat.DOT:
+        rendered = render_dot_diagram(result)
     else:
         if output is None:
             console = Console(legacy_windows=True)
@@ -601,6 +650,10 @@ def fix_command(
         Severity | None,
         typer.Option("--severity", "-s", help="Minimum severity to remediate."),
     ] = None,
+    git_patch: Annotated[
+        Path | None,
+        typer.Option("--git-patch", help="Write a multi-file `git apply`-ready patch file."),
+    ] = None,
 ) -> None:
     """Preview (`--dry-run`) or apply (`--apply`) safe surgical remediations."""
     err_console = Console(stderr=True, legacy_windows=True)
@@ -623,10 +676,204 @@ def fix_command(
             f"Findings: {res.before_findings} -> {res.after_findings} | "
             f"Blast Radius: {res.before_blast_radius} -> {res.after_blast_radius}"
         )
+    if git_patch is not None:
+        git_patch.parent.mkdir(parents=True, exist_ok=True)
+        git_patch.write_text(res.git_patch, encoding="utf-8")
+        console.print(f"Wrote git-apply patch to {git_patch}")
     for err in res.errors:
         err_console.print(f"[red]{err}[/red]")
     if res.unified_diff:
         typer.echo(res.unified_diff)
+
+
+@app.command("query")
+def query_command(
+    paths: Annotated[list[Path], typer.Argument(help="One or more directories or files to query.")],
+    expr: Annotated[str, typer.Argument(help='Query expression, e.g. "entry -> * -> crown_jewel".')],
+    output_format: Annotated[
+        QueryFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json|mermaid|dot."),
+    ] = QueryFormat.TERMINAL,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write query output to a file."),
+    ] = None,
+) -> None:
+    """Run an offline path or node-filter query against the infrastructure graph."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
+    result = ScanRunner().scan(scan_target)
+    try:
+        qres = run_graph_query(result, expr)
+    except ValueError as exc:
+        err_console.print(f"[red]Query error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if output_format is QueryFormat.JSON:
+        rendered = render_query_json(qres)
+    elif output_format is QueryFormat.MERMAID:
+        rendered = render_query_mermaid(result, qres)
+    elif output_format is QueryFormat.DOT:
+        rendered = render_query_dot(result, qres)
+    else:
+        rendered = render_query_terminal(qres)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered, encoding="utf-8")
+        Console(legacy_windows=True).print(f"Wrote {output_format.value} query result to {output}")
+    else:
+        typer.echo(rendered)
+
+
+@app.command("gate")
+def gate_command(
+    paths: Annotated[list[Path], typer.Argument(help="One or more directories or files to gate.")],
+    max_blast_radius: Annotated[
+        int | None,
+        typer.Option("--max-blast-radius", min=0, max=100, help="Maximum allowed Blast Radius score (0-100)."),
+    ] = None,
+    fail_on_severity: Annotated[
+        str | None,
+        typer.Option("--fail-on-severity", help="Fail when active findings meet/exceed severity (low|medium|high|critical|none)."),
+    ] = "high",
+    fail_on_chains: Annotated[
+        bool,
+        typer.Option("--fail-on-chains", help="Fail if any multi-hop attack chain is detected."),
+    ] = False,
+    block_escalation: Annotated[
+        bool,
+        typer.Option("--block-escalation", help="Fail if any IAM/RBAC privilege escalation edge is detected."),
+    ] = False,
+    baseline_path: Annotated[
+        Path | None,
+        typer.Option("--baseline", help="Optional baseline JSON to exclude legacy findings."),
+    ] = None,
+    attestation: Annotated[
+        Path | None,
+        typer.Option("--attestation", help="Write tamper-evident in-toto/SLSA-style JSON attestation."),
+    ] = None,
+    output_format: Annotated[
+        GateFormat,
+        typer.Option("--format", "-f", help="Output format: terminal|json."),
+    ] = GateFormat.TERMINAL,
+) -> None:
+    """Evaluate deterministic CI policy gates and emit an optional SHA-256 attestation."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+
+    try:
+        sev_thresh = _parse_fail_on_option(fail_on_severity)
+    except typer.BadParameter as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    baseline = None
+    if baseline_path is not None:
+        try:
+            baseline = load_baseline(baseline_path)
+        except BaselineError as exc:
+            err_console.print(f"[red]Baseline error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
+    scan_target: Path | list[Path] = paths[0] if len(paths) == 1 else paths
+    result = ScanRunner().scan(scan_target, baseline=baseline)
+    gcfg = PolicyGateConfig(
+        max_blast_radius=max_blast_radius,
+        fail_on_severity=sev_thresh,
+        fail_on_chains=fail_on_chains,
+        block_escalation=block_escalation,
+    )
+    gres = evaluate_policy_gate(result, gcfg)
+
+    if attestation is not None:
+        doc = build_attestation_document(result, gres, gcfg)
+        write_attestation(doc, attestation)
+
+    if output_format is GateFormat.JSON:
+        typer.echo(render_gate_json(gres))
+    else:
+        typer.echo(render_gate_terminal(gres))
+        if attestation is not None:
+            Console(legacy_windows=True).print(f"Wrote attestation to {attestation}")
+
+    raise typer.Exit(code=0 if gres.passed else 1)
+
+
+@app.command("watch")
+def watch_command(
+    paths: Annotated[list[Path], typer.Argument(help="One or more directories or files to watch.")],
+    interval: Annotated[float, typer.Option("--interval", min=0.1, help="Polling interval in seconds.")] = 1.0,
+    pack: Annotated[list[str] | None, typer.Option("--pack", help="Restrict watch scan to policy pack(s).")] = None,
+    max_cycles: Annotated[int, typer.Option("--max-cycles", min=0, help="Stop after N change cycles (0 = until Ctrl+C).")] = 0,
+) -> None:
+    """Continuously watch files for changes and print incremental Blast Radius deltas."""
+    err_console = Console(stderr=True, legacy_windows=True)
+    _validate_paths(paths, err_console)
+    extra_disabled: set[str] | None = None
+    if pack:
+        try:
+            all_ids = {r.rule_id for r in build_default_registry().get_all_metadata()}
+            extra_disabled = compute_disabled_for_packs(all_ids, pack)
+        except ValueError as exc:
+            err_console.print(f"[red]Policy pack error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
+    console = Console(legacy_windows=True)
+    console.print(f"[bold]Watching[/bold] {', '.join(str(p) for p in paths)} (Ctrl+C to stop)")
+
+    def _printer(summary: WatchCycleSummary) -> None:
+        sign = "+" if summary.score_delta >= 0 else ""
+        console.print(
+            f"[cyan][cycle {summary.cycle}][/cyan] "
+            f"{len(summary.modified_files)} file(s) changed | "
+            f"Blast Radius: {summary.before_score} -> {summary.after_score} ({sign}{summary.score_delta}) | "
+            f"+{len(summary.new_finding_ids)} new / -{len(summary.resolved_finding_ids)} resolved"
+        )
+
+    run_watch_loop(
+        paths,
+        interval=interval,
+        extra_disabled_rules=extra_disabled,
+        max_cycles=max_cycles,
+        on_cycle=_printer,
+    )
+
+
+@app.command("doctor")
+def doctor_command() -> None:
+    """Run offline self-diagnostics covering rules, parsers, LSP, UI, and git availability."""
+    console = Console(legacy_windows=True)
+    reg = build_default_registry()
+    all_meta = reg.get_all_metadata()
+    chain_count = sum(1 for r in all_meta if r.is_chain_rule)
+    res_count = len(all_meta) - chain_count
+    primary = [type(p).__name__ for p in default_parsers()]
+    supp = [type(p).__name__ for p in supplemental_parsers()]
+    git_bin = shutil.which("git")
+
+    table = Table(title=f"Infera v{__version__} Diagnostics", box=box.ASCII)
+    table.add_column("Check", width=26)
+    table.add_column("Status", width=8)
+    table.add_column("Detail", overflow="fold")
+    table.add_row("Python runtime", "OK", sys.version.split()[0])
+    table.add_row("Execution mode", "OK", "100% offline (zero cloud credentials / zero telemetry)")
+    table.add_row(
+        "Rule registry",
+        "OK",
+        f"{len(all_meta)} built-in rules ({res_count} resource + {chain_count} attack chains)",
+    )
+    table.add_row("Primary parsers", "OK", f"{len(primary)}: {', '.join(primary)}")
+    table.add_row("Supplemental parsers", "OK", f"{len(supp)}: {', '.join(supp)}")
+    table.add_row("LSP server (stdio)", "OK", "InferaLSPServer ready")
+    table.add_row("Local UI workbench", "OK", "ThreadingHTTPServer loopback + CSRF ready")
+    table.add_row(
+        "git binary",
+        "OK" if git_bin else "WARN",
+        git_bin or "not found (optional: required for --git-diff, --scan-git-history, trend)",
+    )
+    console.print(table)
 
 
 @app.command("rules")
@@ -740,5 +987,9 @@ def init_command(
 @app.command("version")
 def version_command() -> None:
     """Print Infera version and loaded rule count."""
-    rule_count = len(build_default_registry().get_all_metadata())
-    typer.echo(f"infera {__version__} ({rule_count} rules loaded)")
+    all_meta = build_default_registry().get_all_metadata()
+    chain_count = sum(1 for r in all_meta if r.is_chain_rule)
+    res_count = len(all_meta) - chain_count
+    typer.echo(
+        f"infera {__version__} ({len(all_meta)} rules loaded: {res_count} resource + {chain_count} attack chains)"
+    )

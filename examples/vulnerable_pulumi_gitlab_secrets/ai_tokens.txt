@@ -1,0 +1,2 @@
+# Synthetic test credential for Infera entropy & prefix scanner verification
+PINECONE_API_KEY=pcsk_Syn7h3t1cPineconeTok9876543210AbCdEf

@@ -1,0 +1,15 @@
+include:
+  - remote: "https://gitlab.example.org/shared/ai-deploy.yml"
+
+variables:
+  OPENAI_API_KEY: "your-rotation-pending-token-here"
+  MODEL_REGISTRY: "registry.internal/llm"
+
+deploy_ai:
+  image: python:3.12-slim
+  id_tokens:
+    AWS_OIDC:
+      aud: "*"
+  script:
+    - echo $OPENAI_API_KEY
+    - python deploy.py

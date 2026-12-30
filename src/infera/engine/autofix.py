@@ -80,10 +80,50 @@ class AutoFixResult(BaseModel):
     before_blast_radius: int = 0
     after_blast_radius: int = 0
     unified_diff: str = ""
+    git_patch: str = ""
     errors: list[str] = Field(default_factory=list)
 
 
+_CODE_FIX_RULE_IDS: frozenset[str] = frozenset({"INF-APP-001", "INF-APP-006", "INF-DCK-001"})
+
+
+def _patch_python_or_dockerfile(lines: list[str], finding: Finding) -> bool:
+    start_idx = max(0, finding.location.start_line - 1)
+    fpath = finding.location.file_path.lower()
+
+    if finding.rule_id == "INF-APP-001" and fpath.endswith(".py") and start_idx < len(lines):
+        line = lines[start_idx]
+        if "torch.load(" in line and "weights_only" not in line and ")" in line:
+            updated = re.sub(r"(torch\.load\([^)]*)\)", r"\1, weights_only=True)", line, count=1)
+            if updated != line:
+                lines[start_idx] = updated
+                return True
+        return False
+
+    if finding.rule_id == "INF-APP-006" and fpath.endswith(".py") and start_idx < len(lines):
+        line = lines[start_idx]
+        if "verify=False" in line:
+            lines[start_idx] = line.replace("verify=False", "verify=True")
+            return True
+        return False
+
+    if finding.rule_id == "INF-DCK-001" and ("dockerfile" in fpath):
+        if any(re.match(r"^\s*USER\s+(?!root\b|0\b)\S+", ln, re.I) for ln in lines):
+            return False
+        insert_at = len(lines)
+        for i in range(len(lines) - 1, -1, -1):
+            if re.match(r"^\s*(?:CMD|ENTRYPOINT)\b", lines[i], re.I):
+                insert_at = i
+                break
+        lines.insert(insert_at, "USER 10001")
+        return True
+
+    return False
+
+
 def _patch_lines(lines: list[str], finding: Finding) -> bool:
+    if finding.rule_id in _CODE_FIX_RULE_IDS and _patch_python_or_dockerfile(lines, finding):
+        return True
     start_idx = max(0, finding.location.start_line - 1)
     end_idx = min(len(lines), max(finding.location.end_line, start_idx + 1))
 
@@ -177,12 +217,13 @@ def run_autofix(
     by_file: dict[str, list[Finding]] = {}
     manual_count = 0
     for f in candidates:
-        if f.rule_id in _TF_FIX_SPECS or f.rule_id in _YAML_FIX_SPECS:
+        if f.rule_id in _TF_FIX_SPECS or f.rule_id in _YAML_FIX_SPECS or f.rule_id in _CODE_FIX_RULE_IDS:
             by_file.setdefault(f.location.file_path, []).append(f)
         else:
             manual_count += 1
 
     diff_chunks: list[str] = []
+    git_patch_chunks: list[str] = []
     files_modified: list[str] = []
     files_rolled_back: list[str] = []
     errors: list[str] = []
@@ -224,6 +265,7 @@ def run_autofix(
             )
         )
         diff_chunks.append(diff)
+        git_patch_chunks.append(f"diff --git a/{rel_path} b/{rel_path}\n{diff}")
 
         if apply:
             newline_end = "\n" if original_text.endswith("\n") else ""
@@ -255,5 +297,6 @@ def run_autofix(
         before_blast_radius=before.blast_radius.score,
         after_blast_radius=after_blast,
         unified_diff="\n\n".join(diff_chunks) + ("\n" if diff_chunks else ""),
+        git_patch="\n\n".join(git_patch_chunks) + ("\n" if git_patch_chunks else ""),
         errors=errors,
     )

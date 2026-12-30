@@ -92,6 +92,23 @@ _BLUE_TEAM_CHECKS: dict[str, list[str]] = {
         "Inspect cloud SG/Firewall/NSG rules for `0.0.0.0/0` on AI/DB ports.",
         "Verify managed RAG/Vector databases disable public accessibility and use private endpoints.",
     ],
+    "INF-CHN-021": [
+        "Audit system prompt templates for unframed external RAG/user variables.",
+        "Confirm destructive agent tools require explicit human approval before execution.",
+    ],
+    "INF-CHN-022": [
+        "Rotate any leaked AI/cloud credentials in git history or CI configs immediately.",
+        "Verify GitLab CI / Bitbucket Pipelines variables are masked and protected.",
+    ],
+    "INF-CHN-023": [
+        "Confirm MLflow, MinIO, ClearML, and W&B endpoints require auth and TLS on private networks.",
+    ],
+    "INF-CHN-024": [
+        "Audit Pulumi AI stacks for public notebook access, wildcard IAM policies, and unencrypted model buckets.",
+    ],
+    "INF-CHN-025": [
+        "Verify PII redaction runs prior to vector ingestion/fine-tuning and output guardrails are attached.",
+    ],
 }
 
 _PHASE_TEMPLATES = (

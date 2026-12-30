@@ -95,6 +95,7 @@ class GraphBuilder:
         self._link_kubernetes_rbac(graph)
         self._link_docker_compose_services(graph)
         self._link_code_to_cloud(graph)
+        self._link_v5_domains(graph)
         self._link_cross_repo(graph)
         annotate_escalation_edges(graph)
         annotate_network_reachability(graph)
@@ -753,6 +754,69 @@ class GraphBuilder:
                             edge_type=EdgeType.CONNECTS_TO,
                             label="cross-repo ref",
                         )
+                    )
+
+    def _link_v5_domains(self, graph: InfrastructureGraph) -> None:
+        prompts = graph.get_by_type("prompt_template")
+        agents = graph.get_by_type("agent_config")
+        secrets = graph.get_by_type("secret_leak")
+        ci_pipes = graph.get_by_type("gitlab_ci_pipeline", "bitbucket_pipeline")
+        pulumi_nodes = graph.get_by_type("pulumi_resource")
+        data_pipes = graph.get_by_type("data_pipeline")
+        workloads = graph.get_by_type("k8s_deployment", "k8s_statefulset", "docker_compose_service", "python_ai_app", "agentic_gateway")
+
+        for pt in prompts:
+            pt_scope = str(pt.metadata.get("scope", "."))
+            pt_parent = pt_scope.rsplit("/", 1)[0] if "/" in pt_scope else "."
+            for ag in agents:
+                ag_scope = str(ag.metadata.get("scope", "."))
+                if ag_scope in {pt_scope, pt_parent} or pt_scope.startswith(f"{ag_scope}/"):
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=pt.id,
+                            target_id=ag.id,
+                            edge_type=EdgeType.CONNECTS_TO,
+                            label="prompt drives agent",
+                        )
+                    )
+
+        for ci in [*ci_pipes, *secrets]:
+            ci_scope = str(ci.metadata.get("scope", "."))
+            for pr in pulumi_nodes:
+                if str(pr.metadata.get("scope", ".")) == ci_scope:
+                    graph.add_edge(
+                        ResourceEdge(
+                            source_id=ci.id,
+                            target_id=pr.id,
+                            edge_type=EdgeType.REFERENCES,
+                            label="exposes/deploys",
+                        )
+                    )
+
+        # Link Pulumi IAM/workload nodes -> Pulumi storage/AI nodes in same scope
+        for src in pulumi_nodes:
+            src_scope = str(src.metadata.get("scope", "."))
+            st = str(src.attributes.get("canonical_type", ""))
+            for tgt in pulumi_nodes:
+                if src.id == tgt.id or str(tgt.metadata.get("scope", ".")) != src_scope:
+                    continue
+                tt = str(tgt.attributes.get("canonical_type", ""))
+                if st in {"aws_sagemaker_notebook_instance", "aws_bedrockagent_agent"} and tt == "aws_iam_role":
+                    graph.add_edge(
+                        ResourceEdge(source_id=src.id, target_id=tgt.id, edge_type=EdgeType.ASSUMES_ROLE, label="pulumi role")
+                    )
+                elif st in {"aws_iam_role", "aws_iam_role_policy"} and tt == "aws_s3_bucket":
+                    graph.add_edge(
+                        ResourceEdge(source_id=src.id, target_id=tgt.id, edge_type=EdgeType.ACCESSES_STORAGE, label="pulumi storage")
+                    )
+
+        # Link PII data pipelines -> LLM endpoints / gateways in same scope
+        for dp in data_pipes:
+            dp_scope = str(dp.metadata.get("scope", "."))
+            for wl in workloads:
+                if wl.id != dp.id and str(wl.metadata.get("scope", ".")) == dp_scope:
+                    graph.add_edge(
+                        ResourceEdge(source_id=dp.id, target_id=wl.id, edge_type=EdgeType.CONNECTS_TO, label="ingests to")
                     )
 
     def _link_tfstate_and_backends(self, graph: InfrastructureGraph) -> None:

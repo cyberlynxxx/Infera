@@ -33,6 +33,8 @@ infera-report.html
 report.html
 ai-bom.json
 *-vex.json
+*-att.json
+infera-attestation.json
 launch-kit/
 .env
 .env.*

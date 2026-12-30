@@ -1,0 +1,12 @@
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.17.0
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000"]
+    ports:
+      - "0.0.0.0:5000:5000"
+
+  vllm-gateway:
+    image: vllm/vllm-openai:v0.6.3
+    command: ["--model", "meta-llama/Llama-3.1-8B-Instruct", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "0.0.0.0:8000:8000"

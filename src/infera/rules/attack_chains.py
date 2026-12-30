@@ -34,6 +34,11 @@ from infera.rules.cicd_ai import (
     has_broad_github_oidc_trust,
     is_untrusted_pr_target_oidc_workflow,
 )
+from infera.rules.data_governance_ai import (
+    _eval_dat_001,
+    _eval_dat_002,
+    _eval_dat_003,
+)
 from infera.rules.dockerfile_ai import _eval_dck_001, _eval_dck_002
 from infera.rules.finops_gpu import _eval_fin_001, _eval_fin_002
 from infera.rules.iac_state_cfn import _eval_stf_001, _eval_stf_002
@@ -48,8 +53,10 @@ from infera.rules.network_ai import (
     _eval_net_004,
     _eval_net_005,
 )
+from infera.rules.prompt_agent_audit import _eval_prm_001, _eval_prm_003
 from infera.rules.python_ai import _eval_app_001, _eval_app_002, _eval_app_003, _eval_app_004
 from infera.rules.registry import RuleRegistry
+from infera.rules.secrets_ci_multi import _eval_sec_001, _eval_sec_002, _eval_sec_003
 from infera.rules.supply_chain_taint import _eval_sup_001, _eval_sup_003, _eval_sup_005
 from infera.rules.ts_js_ai import _eval_ts_001, _eval_ts_002, _eval_ts_004
 
@@ -1642,8 +1649,310 @@ def _eval_chn_020(graph: InfrastructureGraph) -> list[Finding]:
     return findings
 
 
+INF_CHN_021 = RuleMetadata(
+    rule_id="INF-CHN-021",
+    title="Attack Chain: Indirect Prompt Injection -> Auto-Approved Destructive Agent Tool",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.AGENTIC,
+    target_types=["prompt_template", "agent_config"],
+    compliance=ComplianceMapping(owasp_llm=["LLM01"], mitre_atlas=["AML.T0051"]),
+    description=(
+        "An unframed system prompt template (`INF-PRM-001`) drives an agent configured with "
+        "auto-approval on destructive tools (`INF-PRM-003` or `INF-APP-003`), enabling indirect "
+        "prompt injection to trigger unapproved shell, database, or cloud mutations."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Frame untrusted RAG/user inputs with explicit delimiters and instructions.",
+            "Enable human-in-the-loop approval and remove raw destructive tools.",
+        ],
+        patch_snippet='human_input_mode: "ALWAYS"\n# + wrap untrusted context in <data> tags',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_022 = RuleMetadata(
+    rule_id="INF-CHN-022",
+    title="Attack Chain: Leaked CI/Repo AI Credential -> Cloud AI or Registry Takeover",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["secret_leak", "gitlab_ci_pipeline", "bitbucket_pipeline"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0025"]),
+    description=(
+        "A high-entropy leaked AI/cloud credential (`INF-SEC-001`) or exposed GitLab/Bitbucket "
+        "CI secret (`INF-SEC-002`) sits in the same stack as cloud AI, Pulumi, or model assets, "
+        "enabling direct credential takeover."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Rotate leaked credentials immediately and migrate CI variables to masked/protected secret stores.",
+        ],
+        patch_snippet="masked: true\nprotected: true",
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_023 = RuleMetadata(
+    rule_id="INF-CHN-023",
+    title="Attack Chain: Unauthenticated MLflow/MinIO -> Model Poisoning -> Reachable LLM",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["docker_compose_service", "k8s_deployment", "k8s_statefulset"],
+    compliance=ComplianceMapping(owasp_llm=["LLM03"], mitre_atlas=["AML.T0010"]),
+    description=(
+        "An exposed MLflow, MinIO, ClearML, or W&B experiment store without auth/TLS "
+        "(`INF-DAT-002`) shares a deployment stack with an LLM inference workload, enabling "
+        "upstream model or artifact poisoning."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Isolate ML experiment/artifact stores behind private networks, authentication, and TLS.",
+        ],
+        patch_snippet='command: ["mlflow", "server", "--host", "127.0.0.1", "--app-name", "basic-auth"]',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_024 = RuleMetadata(
+    rule_id="INF-CHN-024",
+    title="Attack Chain: Pulumi Over-Privileged AI Stack -> Exposed Service -> Data Exfiltration",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["pulumi_resource"],
+    compliance=ComplianceMapping(owasp_llm=["LLM06"], mitre_atlas=["AML.T0044"]),
+    description=(
+        "A Pulumi stack combines an insecure public AI workload or wildcard IAM policy with an "
+        "unencrypted/public storage bucket (`INF-SEC-003`), forming a multi-hop data exfiltration path."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Disable direct internet access, restrict IAM actions/resources, and enable KMS encryption on Pulumi buckets.",
+        ],
+        patch_snippet='direct_internet_access="Disabled"\nkms_key_id=key.arn',
+    ),
+    is_chain_rule=True,
+)
+
+INF_CHN_025 = RuleMetadata(
+    rule_id="INF-CHN-025",
+    title="Attack Chain: Unredacted PII RAG Ingestion -> Unmoderated Public LLM -> Data Leak",
+    severity=Severity.CRITICAL,
+    provider=CloudProvider.MULTI,
+    target_types=["data_pipeline", "agentic_gateway", "docker_compose_service", "k8s_deployment"],
+    compliance=ComplianceMapping(owasp_llm=["LLM02"], mitre_atlas=["AML.T0024"]),
+    description=(
+        "A data ingestion pipeline feeds unredacted PII (`INF-DAT-001`) into a stack exposing "
+        "an unmoderated LLM gateway or public endpoint (`INF-DAT-003`), creating sensitive data "
+        "extraction risk."
+    ),
+    remediation=RemediationPatch(
+        steps=[
+            "Add PII redaction middleware (e.g., Presidio) before embedding/fine-tuning and enable output guardrails.",
+        ],
+        patch_snippet="guardrails:\n  - name: pii_content_filter\n    mode: post_call",
+    ),
+    is_chain_rule=True,
+)
+
+
+def _eval_chn_021(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    prompts = [p for p in graph.get_by_type("prompt_template") if _eval_prm_001(p, graph)]
+    if not prompts:
+        return []
+    agents = [a for a in graph.get_by_type("agent_config") if _eval_prm_003(a, graph)]
+    tools = [t for t in graph.get_by_type("python_agent_tool") if _eval_app_003(t, graph)]
+    for pt in prompts:
+        pt_scope = str(pt.metadata.get("scope", "."))
+        pt_parent = pt_scope.rsplit("/", 1)[0] if "/" in pt_scope else "."
+        target = next(
+            (
+                a
+                for a in [*agents, *tools]
+                if str(a.metadata.get("scope", ".")) in {pt_scope, pt_parent}
+                or str(a.metadata.get("scope", ".")) == "."
+                or pt_scope.startswith(f"{a.metadata.get('scope', '.')}/")
+            ),
+            None,
+        )
+        if target is None:
+            continue
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_021.rule_id,
+                title=INF_CHN_021.title,
+                severity=INF_CHN_021.severity,
+                provider=CloudProvider.AGENTIC,
+                resource_id=pt.id,
+                resource_address=pt.address,
+                resource_type=pt.resource_type,
+                location=pt.location,
+                compliance=INF_CHN_021.compliance,
+                description=INF_CHN_021.description,
+                evidence=f"Unframed prompt {pt.address} drives auto-approved/destructive {target.address}",
+                remediation=INF_CHN_021.remediation,
+                chain_nodes=[pt.address, target.address],
+                chain_edges=[f"{pt.address} --prompt_injection--> {target.address} (destructive tool)"],
+            )
+        )
+    return findings
+
+
+def _eval_chn_022(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    leaks = [
+        n
+        for n in graph.get_by_type("secret_leak", "gitlab_ci_pipeline", "bitbucket_pipeline")
+        if (n.resource_type == "secret_leak" and _eval_sec_001(n, graph))
+        or (n.resource_type in {"gitlab_ci_pipeline", "bitbucket_pipeline"} and _eval_sec_002(n, graph))
+    ]
+    if not leaks:
+        return []
+    targets = [
+        n
+        for n in graph.nodes.values()
+        if n.resource_type in {"pulumi_resource", "aws_sagemaker_notebook_instance", "aws_bedrockagent_agent", "aws_s3_bucket", "google_vertex_ai_endpoint", "azurerm_cognitive_account"}
+    ]
+    for lk in leaks:
+        scope = str(lk.metadata.get("scope", "."))
+        peer = next((t for t in targets if str(t.metadata.get("scope", ".")) == scope), None)
+        if peer is None:
+            continue
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_022.rule_id,
+                title=INF_CHN_022.title,
+                severity=INF_CHN_022.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=lk.id,
+                resource_address=lk.address,
+                resource_type=lk.resource_type,
+                location=lk.location,
+                compliance=INF_CHN_022.compliance,
+                description=INF_CHN_022.description,
+                evidence=f"Leaked credential/CI exposure {lk.address} unlocks {peer.address}",
+                remediation=INF_CHN_022.remediation,
+                chain_nodes=[lk.address, peer.address],
+                chain_edges=[f"{lk.address} --credential_takeover--> {peer.address}"],
+            )
+        )
+    return findings
+
+
+def _eval_chn_023(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    stores = [
+        n
+        for n in graph.get_by_type("docker_compose_service", "k8s_deployment", "k8s_statefulset", "k8s_pod")
+        if _eval_dat_002(n, graph)
+    ]
+    if not stores:
+        return []
+    llms = [n for n in graph.nodes.values() if is_llm_runtime(n) or n.resource_type == "agentic_gateway"]
+    for st in stores:
+        scope = str(st.metadata.get("scope", "."))
+        llm = next((x for x in llms if x.id != st.id and str(x.metadata.get("scope", ".")) == scope), None)
+        chain_nodes = [st.address, llm.address] if llm is not None else [st.address]
+        edge_desc = (
+            f"{st.address} --artifact_poisoning--> {llm.address}"
+            if llm is not None
+            else f"{st.address} --unauth_experiment_store--> model registry"
+        )
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_023.rule_id,
+                title=INF_CHN_023.title,
+                severity=INF_CHN_023.severity,
+                provider=st.provider,
+                resource_id=st.id,
+                resource_address=st.address,
+                resource_type=st.resource_type,
+                location=st.location,
+                compliance=INF_CHN_023.compliance,
+                description=INF_CHN_023.description,
+                evidence=f"Unauthenticated store {st.address}" + (f" poisons {llm.address}" if llm else ""),
+                remediation=INF_CHN_023.remediation,
+                chain_nodes=chain_nodes,
+                chain_edges=[edge_desc],
+            )
+        )
+    return findings
+
+
+def _eval_chn_024(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    p_nodes = [n for n in graph.get_by_type("pulumi_resource") if _eval_sec_003(n, graph)]
+    if not p_nodes:
+        return []
+    by_scope: dict[str, list[ResourceNode]] = {}
+    for n in p_nodes:
+        by_scope.setdefault(str(n.metadata.get("scope", ".")), []).append(n)
+    for _scope, grp in by_scope.items():
+        if len(grp) < 2:
+            continue
+        entries = [n for n in grp if str(n.attributes.get("canonical_type", "")) in {"aws_sagemaker_notebook_instance", "aws_bedrockagent_agent", "google_vertex_ai_endpoint", "azurerm_cognitive_account"}]
+        sinks = [n for n in grp if str(n.attributes.get("canonical_type", "")) in {"aws_s3_bucket", "aws_iam_role_policy", "aws_iam_policy"}]
+        if entries and sinks:
+            src, tgt = entries[0], sinks[0]
+            findings.append(
+                Finding(
+                    rule_id=INF_CHN_024.rule_id,
+                    title=INF_CHN_024.title,
+                    severity=INF_CHN_024.severity,
+                    provider=src.provider,
+                    resource_id=src.id,
+                    resource_address=src.address,
+                    resource_type=src.resource_type,
+                    location=src.location,
+                    compliance=INF_CHN_024.compliance,
+                    description=INF_CHN_024.description,
+                    evidence=f"Pulumi {src.address} -> {tgt.address} (insecure AI + storage/IAM)",
+                    remediation=INF_CHN_024.remediation,
+                    chain_nodes=[src.address, tgt.address],
+                    chain_edges=[f"{src.address} --pulumi_ai_exfil--> {tgt.address}"],
+                )
+            )
+    return findings
+
+
+def _eval_chn_025(graph: InfrastructureGraph) -> list[Finding]:
+    findings: list[Finding] = []
+    pii_pipes = [n for n in graph.get_by_type("data_pipeline") if _eval_dat_001(n, graph)]
+    if not pii_pipes:
+        return []
+    unmod = [
+        n
+        for n in graph.get_by_type("agentic_gateway", "docker_compose_service", "k8s_deployment")
+        if _eval_dat_003(n, graph)
+    ]
+    for dp in pii_pipes:
+        scope = str(dp.metadata.get("scope", "."))
+        ep = next((e for e in unmod if str(e.metadata.get("scope", ".")) == scope), None)
+        if ep is None:
+            continue
+        findings.append(
+            Finding(
+                rule_id=INF_CHN_025.rule_id,
+                title=INF_CHN_025.title,
+                severity=INF_CHN_025.severity,
+                provider=CloudProvider.MULTI,
+                resource_id=dp.id,
+                resource_address=dp.address,
+                resource_type=dp.resource_type,
+                location=dp.location,
+                compliance=INF_CHN_025.compliance,
+                description=INF_CHN_025.description,
+                evidence=f"Unredacted PII pipeline {dp.address} feeds unmoderated {ep.address}",
+                remediation=INF_CHN_025.remediation,
+                chain_nodes=[dp.address, ep.address],
+                chain_edges=[f"{dp.address} --unredacted_pii--> {ep.address}"],
+            )
+        )
+    return findings
+
+
 def register_attack_chain_rules(registry: RuleRegistry) -> None:
-    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-020)."""
+    """Register all cross-resource attack chain rules (INF-CHN-001 .. INF-CHN-025)."""
     registry.register_chain_rule(INF_CHN_001, _eval_chn_001)
     registry.register_chain_rule(INF_CHN_002, _eval_chn_002)
     registry.register_chain_rule(INF_CHN_003, _eval_chn_003)
@@ -1664,3 +1973,8 @@ def register_attack_chain_rules(registry: RuleRegistry) -> None:
     registry.register_chain_rule(INF_CHN_018, _eval_chn_018)
     registry.register_chain_rule(INF_CHN_019, _eval_chn_019)
     registry.register_chain_rule(INF_CHN_020, _eval_chn_020)
+    registry.register_chain_rule(INF_CHN_021, _eval_chn_021)
+    registry.register_chain_rule(INF_CHN_022, _eval_chn_022)
+    registry.register_chain_rule(INF_CHN_023, _eval_chn_023)
+    registry.register_chain_rule(INF_CHN_024, _eval_chn_024)
+    registry.register_chain_rule(INF_CHN_025, _eval_chn_025)

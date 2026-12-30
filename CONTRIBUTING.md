@@ -31,6 +31,9 @@ pip install -e ".[dev]"
    - `ts_js_ai.py` (`INF-TS-*`)
    - `network_ai.py` (`INF-NET-*`)
    - `supply_chain_taint.py` (`INF-SUP-*`)
+   - `prompt_agent_audit.py` (`INF-PRM-*`)
+   - `secrets_ci_multi.py` (`INF-SEC-*`)
+   - `data_governance_ai.py` (`INF-DAT-*`)
    - `attack_chains.py` (`INF-CHN-*`)
 2. **Define metadata and logic:**
    - Unique `rule_id`, `title`, `severity`, `provider`, `target_types`, `compliance` (`owasp_llm` and `mitre_atlas`), `description`, and `remediation` (`steps` and `patch_snippet`).
